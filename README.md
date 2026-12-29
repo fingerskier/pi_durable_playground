@@ -14,6 +14,7 @@ GUI atop Pi.Durable
 * Subagent orchestration
 * Context management
 * Persistence navigator
+* Connect to multiple Pi.Durable instances, local and remote
 
 ## Architecture
 * SQLite
