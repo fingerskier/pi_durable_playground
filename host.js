@@ -4,7 +4,29 @@ import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { open } from "./runtime.js";
-const name = process.argv[2] || "default";
+const args = process.argv.slice(2);
+let name = "default";
+let storage = "sqlite";
+let readOnly = false;
+let positionalOnly = false;
+for (const arg of args) {
+  if (positionalOnly) {
+    name = arg;
+  } else if (arg === "--") {
+    positionalOnly = true;
+  } else if (arg === "--read-only") {
+    readOnly = true;
+  } else if (arg === "--storage=memory") {
+    storage = "memory";
+  } else if (arg === "--storage=sqlite") {
+    storage = "sqlite";
+  } else if (!arg.startsWith("-")) {
+    name = arg;
+  } else {
+    console.error("Unknown option: " + arg);
+    process.exit(1);
+  }
+}
 if (!/^[a-zA-Z0-9_-]{1,48}$/.test(name)) {
   console.error("Invalid instance name");
   process.exit(1);
@@ -13,13 +35,16 @@ const dir = process.env.PI_PLAYGROUND_HOME || join(homedir(), ".pi-playground");
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = join(dir, name + ".sqlite");
 // Hold an exclusive SQLite transaction on a separate file to prevent dual writers.
-const lock = new DatabaseSync(file + ".lock");
-try {
-  lock.exec("BEGIN EXCLUSIVE");
-} catch {
-  lock.close();
-  console.error("Instance already running");
-  process.exit(1);
+let lock = null;
+if (storage === "sqlite" && !readOnly) {
+  lock = new DatabaseSync(file + ".lock");
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+  } catch {
+    lock.close();
+    console.error("Instance already running");
+    process.exit(1);
+  }
 }
 let broken = false;
 let stopping = false;
@@ -42,7 +67,7 @@ const send = (data) => {
 };
 let run;
 try {
-  run = await open(file, send);
+  run = await open(file, send, { storage, readOnly });
   if (!stopping) {
     send({ ready: true });
     for await (const line of lines) {
@@ -67,5 +92,5 @@ try {
       await run({ op: "close" });
     } catch {}
   }
-  lock.close();
+  if (lock) lock.close();
 }

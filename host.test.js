@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-function startHost(t, home, name) {
-  const child = spawn(process.execPath, ["host.js", name], {
+function startHost(t, home, name, extraArgs = []) {
+  const child = spawn(process.execPath, ["host.js", name, ...extraArgs], {
     env: { ...process.env, PI_PLAYGROUND_HOME: home },
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -129,4 +129,42 @@ test("host rejects invalid instance name and shuts down cleanly on SIGTERM", asy
   h2.send({ op: "close" });
   const exit2 = await h2.waitClose();
   assert.equal(exit2.code, 0);
+});
+
+test("host supports --storage=memory, concurrent --read-only observer, and rejects unknown flags", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "playground-host-flags-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  const badFlag = startHost(t, home, "gamma", ["--unknown"]);
+  const badExit = await badFlag.waitClose();
+  assert.notEqual(badExit.code, 0);
+  assert.match(badFlag.stderr(), /Unknown option/);
+
+  // Two memory hosts with the same name do not contend on a SQLite lock.
+  const m1 = startHost(t, home, "scratch", ["--storage=memory"]);
+  const m2 = startHost(t, home, "scratch", ["--storage=memory"]);
+  await m1.waitFor((m) => m.ready === true);
+  await m2.waitFor((m) => m.ready === true);
+  m1.send({ op: "close" });
+  m2.send({ op: "close" });
+  assert.equal((await m1.waitClose()).code, 0);
+  assert.equal((await m2.waitClose()).code, 0);
+
+  // Instance names starting with '-' work when passed after '--'.
+  const dash = startHost(t, home, "--storage=memory", ["--", "-demo"]);
+  await dash.waitFor((m) => m.ready === true);
+  dash.send({ op: "close" });
+  assert.equal((await dash.waitClose()).code, 0);
+
+  // Read-only viewer can attach alongside a running read-write SQLite host.
+  const rw = startHost(t, home, "shared", ["--storage=sqlite"]);
+  await rw.waitFor((m) => m.ready === true);
+  const ro = startHost(t, home, "shared", ["--storage=sqlite", "--read-only"]);
+  await ro.waitFor((m) => m.ready === true);
+  const roList = await ro.waitFor((m) => m.runtimeOptions?.readOnly === true);
+  assert.equal(roList.runtimeOptions.readOnly, true);
+  ro.send({ op: "close" });
+  rw.send({ op: "close" });
+  assert.equal((await ro.waitClose()).code, 0);
+  assert.equal((await rw.waitClose()).code, 0);
 });

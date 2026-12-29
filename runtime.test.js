@@ -1,19 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { open } from "./runtime.js";
 
-async function instance(t, setup) {
+async function instance(t, setup, options) {
   const dir = mkdtempSync(join(tmpdir(), "playground-"));
   const db = join(dir, "test.sqlite");
   if (setup) setup(db);
   const state = {};
   let command;
-  async function start() {
-    command = await open(db, (data) => Object.assign(state, data));
+  async function start(overrideOptions = options) {
+    command = await open(
+      db,
+      (data) => Object.assign(state, data),
+      overrideOptions,
+    );
   }
   await start();
   t.after(async () => {
@@ -21,11 +25,12 @@ async function instance(t, setup) {
     rmSync(dir, { recursive: true, force: true });
   });
   return {
+    db,
     state,
     run: (op, value) => command({ op, value }),
-    async restart() {
+    async restart(overrideOptions = options) {
       await command({ op: "close" });
-      await start();
+      await start(overrideOptions);
     },
   };
 }
@@ -156,4 +161,82 @@ test("inspect and history tag conversationId and recover from corrupt prompt jso
   await run("history");
   assert.equal(state.conversationId, state.id);
   assert.ok(state.history.items.length >= 2);
+});
+test("live harness settings, tool toggles and extended agent configure persist", async (t) => {
+  const { run, state, restart } = await instance(t);
+  await run("settings", {
+    toolExecution: "sequential",
+    steeringMode: "all",
+    followUpMode: "all",
+    afterFailedRun: "continue",
+    restartLimit: 3,
+    compaction: { enabled: false },
+  });
+  assert.equal(state.settings.toolExecution, "sequential");
+  assert.equal(state.settings.restartLimit, 3);
+  assert.equal(state.settings.compaction.enabled, false);
+  await assert.rejects(
+    run("settings", { restartLimit: 0 }),
+    /Restart limit/,
+  );
+
+  await run("reload", { prompt: "Custom lab prompt", tools: ["delay"] });
+  assert.deepEqual(
+    state.registry.extensions[0].tools.map((x) => x.name),
+    ["delay"],
+  );
+  assert.equal(
+    state.registry.availableTools.find((x) => x.name === "delegate").enabled,
+    false,
+  );
+
+  await run("configure", {
+    model: state.models[0],
+    maxTurns: 4,
+    tools: true,
+    thinkingLevel: "low",
+    instructions: "Be terse.",
+    cwd: "/tmp/sandbox",
+  });
+  await assert.rejects(
+    run("configure", {
+      model: state.models[0],
+      maxTurns: 4,
+      tools: true,
+      thinkingLevel: "bogus",
+    }),
+    /thinking level/,
+  );
+  await run("inspect");
+  assert.equal(state.inspection.agent.thinkingLevel, "low");
+  assert.equal(state.inspection.agent.instructions, "Be terse.");
+  assert.equal(state.inspection.agent.cwd, "/tmp/sandbox");
+
+  await restart();
+  assert.equal(state.prompt, "Custom lab prompt");
+  assert.equal(state.settings.toolExecution, "sequential");
+  assert.equal(state.settings.afterFailedRun, "continue");
+  assert.deepEqual(
+    state.registry.extensions[0].tools.map((x) => x.name),
+    ["delay"],
+  );
+});
+test("memory storage stays ephemeral and read-only mode observes existing sqlite", async (t) => {
+  const mem = await instance(t, null, { storage: "memory" });
+  assert.equal(mem.state.runtimeOptions.storage, "memory");
+  await mem.run("send", "ephemeral");
+  await until(() => mem.state.result?.status === "done");
+  assert.equal(existsSync(mem.db), false);
+  assert.equal(existsSync(mem.db + ".json"), false);
+
+  const rw = await instance(t);
+  await rw.run("send", "persisted");
+  await until(() => rw.state.result?.status === "done");
+  await rw.restart({ storage: "sqlite", readOnly: true });
+  assert.equal(rw.state.runtimeOptions.readOnly, true);
+  assert.equal(rw.state.conversations.length, 1);
+  assert.match(JSON.stringify(rw.state.view.entries), /persisted/);
+  await assert.rejects(rw.run("new"));
+  await assert.rejects(rw.run("settings", { restartLimit: 2 }), /read-only/);
+  await assert.rejects(rw.run("reload", { prompt: "nope" }), /read-only/);
 });

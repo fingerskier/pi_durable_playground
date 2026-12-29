@@ -9,8 +9,21 @@ const validName = (name) =>
 const validHost = (host) =>
   typeof host === "string" &&
   (!host || /^[a-zA-Z0-9][a-zA-Z0-9@_.-]*$/.test(host));
+const validStorage = (storage) => storage === "sqlite" || storage === "memory";
+const normalizeProfile = (p) => ({
+  name: p.name,
+  host: p.host ?? "",
+  storage: validStorage(p.storage) ? p.storage : "sqlite",
+  readOnly: Boolean(p.readOnly),
+});
+const sameLaunch = (a, b) =>
+  a.name === b.name &&
+  a.host === b.host &&
+  a.storage === b.storage &&
+  a.readOnly === b.readOnly;
 function loadProfiles(file) {
-  if (!existsSync(file)) return [{ name: "sandbox", host: "" }];
+  if (!existsSync(file))
+    return [normalizeProfile({ name: "sandbox", host: "" })];
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
     if (
@@ -18,9 +31,9 @@ function loadProfiles(file) {
       parsed.length > 0 &&
       parsed.every((p) => p && validName(p.name) && validHost(p.host ?? ""))
     )
-      return parsed.map((p) => ({ name: p.name, host: p.host ?? "" }));
+      return parsed.map(normalizeProfile);
   } catch {}
-  return [{ name: "sandbox", host: "" }];
+  return [normalizeProfile({ name: "sandbox", host: "" })];
 }
 function saveProfiles(file, profiles) {
   writeFileSync(file + ".tmp", JSON.stringify(profiles, null, 2));
@@ -64,10 +77,14 @@ async function launch() {
   }
   function start(index) {
     const profile = getProfile(index);
-    const { name, host } = profile;
+    const config = { ...profile };
+    const { name, host, storage, readOnly } = config;
     if (live.has(profile)) return;
-    if (!validName(name) || !validHost(host))
-      throw Error("Use a simple instance name and SSH alias.");
+    if (!validName(name) || !validHost(host) || !validStorage(storage))
+      throw Error("Use a simple instance name, SSH alias, and storage mode.");
+    const hostArgs = ["--storage=" + storage];
+    if (readOnly) hostArgs.push("--read-only");
+    hostArgs.push("--", name);
     const child = host
       ? spawn("ssh", [
           "-T",
@@ -76,18 +93,28 @@ async function launch() {
           "-oConnectTimeout=10",
           "--",
           host,
-          "cd ~/pi_durable_playground && exec node host.js " + name,
+          "cd ~/pi_durable_playground && exec node host.js " +
+            hostArgs.join(" "),
         ])
-      : spawn(process.execPath, [join(import.meta.dirname, "host.js"), name], {
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-        });
+      : spawn(
+          process.execPath,
+          [join(import.meta.dirname, "host.js"), ...hostArgs],
+          {
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+          },
+        );
     const emit = (data) => {
       const currentIndex = profiles.indexOf(profile);
       if (currentIndex !== -1) publish(currentIndex, data);
     };
-    live.set(profile, child);
-    emit({ status: "Starting" });
+    live.set(profile, { child, config });
+    emit({
+      status: "Starting",
+      pendingRestart: false,
+      runningConfig: config,
+    });
     let error = "";
+    let reportedOptions = null;
     child.stderr.on("data", (chunk) => {
       error = (error + chunk).slice(-2000);
     });
@@ -100,20 +127,64 @@ async function launch() {
     createInterface({ input: child.stdout }).on("line", (line) => {
       try {
         const data = JSON.parse(line);
-        emit(data.ready ? { status: "Online" } : data);
+        if (data.runtimeOptions) reportedOptions = data.runtimeOptions;
+        if (data.ready) {
+          const needsVerify = config.storage !== "sqlite" || config.readOnly;
+          if (
+            needsVerify &&
+            (!reportedOptions ||
+              reportedOptions.storage !== config.storage ||
+              Boolean(reportedOptions.readOnly) !== config.readOnly)
+          ) {
+            error =
+              "Host did not honor requested storage/read-only options (update remote checkout).";
+            child.kill("SIGTERM");
+            return;
+          }
+          emit({ status: "Online" });
+        } else {
+          emit(data);
+        }
       } catch {
         emit({ error: "Unexpected host output" });
       }
     });
     child.once("close", (code) => {
-      live.delete(profile);
+      if (live.get(profile)?.child === child) live.delete(profile);
       emit({
         status: "Stopped",
+        pendingRestart: false,
+        runningConfig: null,
         error: code === 0 ? "" : error.trim() || "Host disconnected",
       });
     });
   }
-  ipcMain.handle("control", (event, index, op, value) => {
+  function stopChild(child) {
+    return new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null)
+        return resolve();
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(termTimer);
+        clearTimeout(killTimer);
+        resolve();
+      };
+      const termTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGTERM");
+      }, 2000);
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGKILL");
+        finish();
+      }, 3500);
+      child.once("close", finish);
+      if (!child.stdin.writableEnded) child.stdin.end();
+    });
+  }
+  ipcMain.handle("control", async (event, index, op, value) => {
     if (
       event.sender !== win.webContents ||
       event.senderFrame !== win.webContents.mainFrame
@@ -123,13 +194,39 @@ async function launch() {
     if (op === "add") {
       const name = String(value?.name || "").trim();
       const host = String(value?.host || "").trim();
+      const storage = value?.storage === "memory" ? "memory" : "sqlite";
+      const readOnly = Boolean(value?.readOnly);
       if (!validName(name) || !validHost(host))
         throw Error("Invalid name or host");
       if (profiles.some((p) => p.name === name && p.host === host))
         throw Error("Already registered");
-      const entry = { name, host };
+      const entry = { name, host, storage, readOnly };
       saveProfiles(file, [...profiles, entry]);
       profiles.push(entry);
+      return profiles;
+    }
+    if (op === "edit") {
+      const profile = getProfile(index);
+      const name = String(value?.name || "").trim();
+      const host = String(value?.host || "").trim();
+      const storage = value?.storage === "memory" ? "memory" : "sqlite";
+      const readOnly = Boolean(value?.readOnly);
+      if (!validName(name) || !validHost(host))
+        throw Error("Invalid name or host");
+      if (
+        profiles.some((p, i) => i !== index && p.name === name && p.host === host)
+      )
+        throw Error("Another instance already uses that name and host");
+      const updated = { name, host, storage, readOnly };
+      const next = profiles.map((p, i) => (i === index ? updated : p));
+      saveProfiles(file, next);
+      Object.assign(profile, updated);
+      const running = live.get(profile);
+      if (running) {
+        publish(index, {
+          pendingRestart: !sameLaunch(running.config, profile),
+        });
+      }
       return profiles;
     }
     if (op === "remove") {
@@ -143,8 +240,20 @@ async function launch() {
       return profiles;
     }
     if (op === "start") return start(index);
+    if (op === "restart") {
+      const profile = getProfile(index);
+      const running = live.get(profile);
+      if (running) {
+        publish(index, { status: "Stopping" });
+        await stopChild(running.child);
+      }
+      const nextIndex = profiles.indexOf(profile);
+      if (nextIndex !== -1) start(nextIndex);
+      return;
+    }
     const profile = getProfile(index);
-    const child = live.get(profile);
+    const running = live.get(profile);
+    const child = running?.child;
     if (!child || child.stdin.writableEnded)
       throw Error("Start the instance first");
     if (op === "close") {
@@ -159,23 +268,8 @@ async function launch() {
     if (shuttingDown || !live.size) return;
     e.preventDefault();
     shuttingDown = true;
-    const closing = [...live.values()].map(
-      (child) =>
-        new Promise((resolve) => {
-          if (child.exitCode !== null || child.signalCode !== null)
-            return resolve();
-          child.once("close", resolve);
-          child.stdin.end();
-        }),
-    );
-    Promise.race([
-      Promise.all(closing),
-      new Promise((resolve) => setTimeout(resolve, 2000)),
-    ]).finally(() => {
-      for (const child of live.values()) {
-        if (child.exitCode === null && child.signalCode === null)
-          child.kill("SIGTERM");
-      }
+    const closing = [...live.values()].map(({ child }) => stopChild(child));
+    Promise.all(closing).finally(() => {
       app.quit();
     });
   });

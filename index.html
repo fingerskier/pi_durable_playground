@@ -25,46 +25,67 @@
     <main>
       <header>
         <section>
-          <strong id="title"></strong><small id="status"></small>
+          <div class="title-row">
+            <strong id="title"></strong>
+            <span id="restartBadge" class="pill warn" hidden
+              >Restart to apply</span
+            >
+          </div>
+          <small id="status"></small>
         </section>
         <div class="row">
+          <div class="segmented" id="modeSwitch">
+            <button id="modeGraph" class="active">Graph</button>
+            <button id="modeConv">Conversation</button>
+          </div>
+          <button id="restartBtn" class="warn-btn" hidden>Restart</button>
           <button id="remove" hidden>Remove</button>
           <button id="power"></button>
         </div>
       </header>
       <div id="error" hidden></div>
-      <div id="log"></div>
-      <section id="composer">
-        <textarea
-          id="input"
-          placeholder="Message this conversation…"
-        ></textarea>
-        <div class="row">
-          <button id="abort">Abort</button
-          ><button id="continue">Continue</button><i></i
-          ><button id="steer">Steer</button
-          ><button class="accent" id="send">Send ↵</button>
+      <section id="graphView">
+        <div class="graph-toolbar">
+          <small id="graphSummary"></small>
+          <button id="graphAdd">＋ Add instance</button>
         </div>
+        <div class="graph-stage" id="graphStage">
+          <svg id="graphEdges" aria-hidden="true"></svg>
+          <div class="graph-col" id="graphInstances"></div>
+          <div class="graph-col" id="graphDetails"></div>
+        </div>
+      </section>
+      <section id="convView" hidden>
+        <div id="log"></div>
+        <section id="composer">
+          <textarea
+            id="input"
+            placeholder="Message this conversation…"
+          ></textarea>
+          <div class="row">
+            <button id="abort">Abort</button
+            ><button id="continue">Continue</button><i></i
+            ><button id="steer">Steer</button
+            ><button class="accent" id="send">Send ↵</button>
+          </div>
+        </section>
       </section>
     </main>
     <aside id="right">
-      <header>WORKBENCH</header>
+      <header>COMPONENTS</header>
       <div class="row" id="tabs">
-        <button>Agent</button><button>Tasks</button><button>Inspect</button>
+        <button data-tab="Live">Live</button>
+        <button data-tab="Restart">Restart</button>
+        <button data-tab="Tasks">Tasks</button>
+        <button data-tab="Inspect">Inspect</button>
       </div>
-      <div id="Agent">
-        <label>Model<select id="model"></select></label>
-        <small id="auth"></small>
-        <label
-          >Maximum tool rounds<input type="number" min="1" id="limit"
-        /></label>
-        <label
-          ><input type="checkbox" id="tools" /> Enable delay and delegate
-          tools</label
-        >
-        <button class="wide" id="apply">Apply to conversation</button>
-        <hr />
-        <header>LAB EXTENSION</header>
+      <div id="Live">
+        <div class="section-banner live-banner">
+          Live components · apply immediately without restarting
+        </div>
+        <header>EXTENSIONS &amp; REGISTRY</header>
+        <div id="registryList" class="chip-list"></div>
+        <div id="toolToggles" class="tool-toggles"></div>
         <label
           >System instructions · all conversations<textarea
             id="prompt"
@@ -72,12 +93,128 @@
         </label>
         <button id="reload" class="wide">Reload extension</button>
         <hr />
+        <header>HARNESS SETTINGS · INSTANCE-WIDE</header>
+        <label
+          >Tool execution<select id="setToolExec">
+            <option value="parallel">Parallel</option>
+            <option value="sequential">Sequential</option>
+          </select></label
+        >
+        <div class="row two-col">
+          <label
+            >Steering queue<select id="setSteer">
+              <option value="one-at-a-time">One at a time</option>
+              <option value="all">All</option>
+            </select></label
+          >
+          <label
+            >Follow-up queue<select id="setFollowUp">
+              <option value="one-at-a-time">One at a time</option>
+              <option value="all">All</option>
+            </select></label
+          >
+        </div>
+        <div class="row two-col">
+          <label
+            >After failed run<select id="setAfterFail">
+              <option value="keep">Keep queued</option>
+              <option value="continue">Continue</option>
+              <option value="withdraw">Withdraw</option>
+            </select></label
+          >
+          <label
+            >Restart limit<input type="number" min="1" id="setRestartLimit"
+          /></label>
+        </div>
+        <label class="inline-check"
+          ><input type="checkbox" id="setCompact" /> Auto-compaction
+          enabled</label
+        >
+        <button class="wide" id="applySettings">Apply harness settings</button>
+        <hr />
+        <header>CONVERSATION AGENT</header>
+        <label>Model<select id="model"></select></label>
+        <small id="auth"></small>
+        <div class="row two-col">
+          <label
+            >Thinking level<select id="thinking">
+              <option value="">Default</option>
+              <option value="off">Off</option>
+              <option value="minimal">Minimal</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">XHigh</option>
+              <option value="max">Max</option>
+            </select></label
+          >
+          <label
+            >Max tool rounds<input type="number" min="1" id="limit"
+          /></label>
+        </div>
+        <label class="inline-check"
+          ><input type="checkbox" id="tools" /> Enable registered tools in this
+          conversation</label
+        >
+        <label
+          >Per-conversation instructions<textarea
+            id="agentInstructions"
+            placeholder="Optional instructions appended after extension sections…"
+          ></textarea
+        ></label>
+        <label
+          >Working directory (cwd)<input
+            id="agentCwd"
+            placeholder="Optional path passed to env"
+        /></label>
+        <button class="wide" id="apply">Apply to conversation</button>
+        <hr />
         <header>CONTEXT</header>
         <label>Summary guidance or handoff note<input id="note" /></label>
         <div class="row">
           <button id="compact">Compact</button
           ><button id="reset">Reset context</button>
         </div>
+      </div>
+      <div id="Restart" hidden>
+        <div class="section-banner restart-banner">
+          Launch settings · saved now, restart required if running
+        </div>
+        <div id="pendingNotice" class="pending-box" hidden>
+          <span
+            >Saved changes differ from the running host process. Restart to
+            apply.</span
+          >
+          <button id="restartNow" class="warn-btn">Restart now</button>
+        </div>
+        <header>INSTANCE PROFILE</header>
+        <label
+          >Instance / database name<input
+            id="editName"
+            pattern="[A-Za-z0-9_\-]{1,48}"
+        /></label>
+        <label
+          >SSH destination · optional<input
+            id="editHost"
+            placeholder="Leave blank for local"
+        /></label>
+        <label
+          >Storage backend<select id="editStorage">
+            <option value="sqlite">SQLite (durable on disk)</option>
+            <option value="memory">Memory (ephemeral sandbox)</option>
+          </select></label
+        >
+        <label class="inline-check"
+          ><input type="checkbox" id="editReadOnly" /> Read-only viewer
+          (observes storage without running tasks)</label
+        >
+        <small id="editFeedback" hidden></small>
+        <button class="wide accent" id="saveProfile">
+          Save launch settings
+        </button>
+        <hr />
+        <header>PI.DURABLE COMPONENT CATALOG</header>
+        <div id="sdkCatalog" class="catalog"></div>
       </div>
       <div id="Tasks" hidden>
         <div id="tasks"></div>
@@ -115,8 +252,17 @@
             id="host"
             placeholder="user@machine"
         /></label>
+        <label
+          >Storage backend<select id="addStorage">
+            <option value="sqlite">SQLite (durable on disk)</option>
+            <option value="memory">Memory (ephemeral sandbox)</option>
+          </select></label
+        >
+        <label class="inline-check"
+          ><input type="checkbox" id="addReadOnly" /> Read-only viewer</label
+        >
         <small
-          >Leave blank to run locally. Remote hosts require the playground
+          >Leave SSH blank to run locally. Remote hosts require the playground
           checkout and SSH key access.</small
         >
         <small id="dialogError" class="err-text" hidden></small>
