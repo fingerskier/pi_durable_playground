@@ -1,43 +1,148 @@
-import { app, BrowserWindow, ipcMain } from "electron";
-import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  readFileSync,
+  renameSync,
+  watch as fsWatch,
+  writeFileSync,
+} from "node:fs";
+import { createConnection } from "node:net";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { inspectProjectDir, scaffoldProject } from "./scaffold.js";
 
+const VALID_MODES = new Set(["stdio", "daemon", "observe"]);
 const validName = (name) =>
-  typeof name === "string" && /^[a-zA-Z0-9_-]{1,48}$/.test(name);
+  typeof name === "string" && name.trim().length > 0 && name.trim().length <= 64;
 const validHost = (host) =>
   typeof host === "string" &&
   (!host || /^[a-zA-Z0-9][a-zA-Z0-9@_.-]*$/.test(host));
-const validStorage = (storage) => storage === "sqlite" || storage === "memory";
-const normalizeProfile = (p) => ({
-  name: p.name,
-  host: p.host ?? "",
-  storage: validStorage(p.storage) ? p.storage : "sqlite",
-  readOnly: Boolean(p.readOnly),
-});
+const shellQuote = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+
+function normalizeProfile(p) {
+  const mode = VALID_MODES.has(p?.mode) ? p.mode : "stdio";
+  return {
+    name: String(p?.name || "instance").trim(),
+    mode,
+    host: String(p?.host || "").trim(),
+    projectDir: String(p?.projectDir || "").trim(),
+    command: String(p?.command || "node index.js --stdio").trim(),
+    endpoint: String(p?.endpoint || "").trim(),
+    dbPath: String(p?.dbPath || "").trim(),
+  };
+}
+
 const sameLaunch = (a, b) =>
   a.name === b.name &&
+  a.mode === b.mode &&
   a.host === b.host &&
-  a.storage === b.storage &&
-  a.readOnly === b.readOnly;
+  a.projectDir === b.projectDir &&
+  a.command === b.command &&
+  a.endpoint === b.endpoint &&
+  a.dbPath === b.dbPath;
+
 function loadProfiles(file) {
-  if (!existsSync(file))
-    return [normalizeProfile({ name: "sandbox", host: "" })];
+  if (!existsSync(file)) return [];
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length > 0 &&
-      parsed.every((p) => p && validName(p.name) && validHost(p.host ?? ""))
-    )
-      return parsed.map(normalizeProfile);
+    if (Array.isArray(parsed)) {
+      return parsed
+        .filter((p) => p && validName(p.name) && validHost(p.host ?? ""))
+        .map(normalizeProfile);
+    }
   } catch {}
-  return [normalizeProfile({ name: "sandbox", host: "" })];
+  return [];
 }
+
 function saveProfiles(file, profiles) {
-  writeFileSync(file + ".tmp", JSON.stringify(profiles, null, 2));
+  writeFileSync(file + ".tmp", JSON.stringify(profiles, null, 2) + "\n");
   renameSync(file + ".tmp", file);
+}
+
+function parseTcpEndpoint(endpoint) {
+  const m = /^([a-zA-Z0-9.-]+):(\d{1,5})$/.exec(endpoint);
+  if (!m) return null;
+  const port = Number(m[2]);
+  if (port < 1 || port > 65535) return null;
+  return { host: m[1], port };
+}
+
+function findTerminal() {
+  const candidates = [
+    process.env.TERMINAL,
+    "xdg-terminal-exec",
+    "foot",
+    "ghostty",
+    "alacritty",
+    "kitty",
+    "wezterm",
+    "gnome-terminal",
+    "xterm",
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    const r = spawnSync("which", [bin], { stdio: "ignore" });
+    if (r.status === 0) return bin;
+  }
+  return null;
+}
+
+function spawnPiTerminal({ cwd, host, prompt }) {
+  const term = findTerminal();
+  if (!term)
+    throw Error(
+      "No system terminal found (set $TERMINAL or install xdg-terminal-exec / foot / alacritty).",
+    );
+  let cmdArgs;
+  if (host) {
+    const remoteDir = cwd ? `cd ${shellQuote(cwd)} && ` : "";
+    const piPart = prompt ? `exec pi ${shellQuote(prompt)}` : "exec pi";
+    cmdArgs = ["ssh", "-t", "--", host, remoteDir + piPart];
+  } else {
+    if (!cwd || !existsSync(cwd))
+      throw Error("Project directory does not exist: " + (cwd || "(empty)"));
+    cmdArgs = prompt ? ["pi", prompt] : ["pi"];
+  }
+
+  let args;
+  const base = term.split("/").pop();
+  if (base === "xdg-terminal-exec" || base === "foot" || base === "kitty") {
+    args = cmdArgs;
+  } else if (base === "wezterm") {
+    args = ["start", "--", ...cmdArgs];
+  } else if (base === "gnome-terminal") {
+    args = ["--", ...cmdArgs];
+  } else {
+    args = ["-e", ...cmdArgs];
+  }
+
+  const child = spawn(term, args, {
+    cwd: host ? undefined : cwd,
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
+}
+
+function watchProject(dir, onChange) {
+  if (!dir || !existsSync(dir)) return null;
+  try {
+    return fsWatch(dir, { recursive: true }, (_, filename) => {
+      if (!filename) return;
+      const norm = String(filename).replace(/\\/g, "/");
+      if (
+        norm.startsWith("node_modules/") ||
+        norm.startsWith(".git/") ||
+        norm.startsWith("data/") ||
+        norm.includes("/node_modules/") ||
+        /\.(sqlite|sqlite-wal|sqlite-shm|db|sock|lock|tmp)$/.test(norm)
+      )
+        return;
+      if (/\.(js|mjs|cjs|ts|tsx|json)$/.test(norm)) onChange(norm);
+    });
+  } catch {
+    return null;
+  }
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -46,16 +151,17 @@ else
     console.error(e);
     app.exit(1);
   });
+
 async function launch() {
   await app.whenReady();
   const file = join(app.getPath("userData"), "instances.json");
   const profiles = loadProfiles(file);
   const live = new Map();
   const win = new BrowserWindow({
-    width: 1370,
-    height: 880,
-    minWidth: 1000,
-    minHeight: 650,
+    width: 1420,
+    height: 900,
+    minWidth: 1020,
+    minHeight: 660,
     autoHideMenuBar: true,
     backgroundColor: "#101419",
     webPreferences: {
@@ -67,99 +173,18 @@ async function launch() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+
   function publish(index, data) {
     if (!win.isDestroyed()) win.webContents.send("update", index, data);
   }
+
   function getProfile(index) {
     if (!Number.isInteger(index) || index < 0 || index >= profiles.length)
       throw Error("Invalid instance");
     return profiles[index];
   }
-  function start(index) {
-    const profile = getProfile(index);
-    const config = { ...profile };
-    const { name, host, storage, readOnly } = config;
-    if (live.has(profile)) return;
-    if (!validName(name) || !validHost(host) || !validStorage(storage))
-      throw Error("Use a simple instance name, SSH alias, and storage mode.");
-    const hostArgs = ["--storage=" + storage];
-    if (readOnly) hostArgs.push("--read-only");
-    hostArgs.push("--", name);
-    const child = host
-      ? spawn("ssh", [
-          "-T",
-          "-oBatchMode=yes",
-          "-oStrictHostKeyChecking=yes",
-          "-oConnectTimeout=10",
-          "--",
-          host,
-          "cd ~/pi_durable_playground && exec node host.js " +
-            hostArgs.join(" "),
-        ])
-      : spawn(
-          process.execPath,
-          [join(import.meta.dirname, "host.js"), ...hostArgs],
-          {
-            env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-          },
-        );
-    const emit = (data) => {
-      const currentIndex = profiles.indexOf(profile);
-      if (currentIndex !== -1) publish(currentIndex, data);
-    };
-    live.set(profile, { child, config });
-    emit({
-      status: "Starting",
-      pendingRestart: false,
-      runningConfig: config,
-    });
-    let error = "";
-    let reportedOptions = null;
-    child.stderr.on("data", (chunk) => {
-      error = (error + chunk).slice(-2000);
-    });
-    child.stdin.on("error", (e) => {
-      error = e.message;
-    });
-    child.on("error", (e) => {
-      error = e.message;
-    });
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      try {
-        const data = JSON.parse(line);
-        if (data.runtimeOptions) reportedOptions = data.runtimeOptions;
-        if (data.ready) {
-          const needsVerify = config.storage !== "sqlite" || config.readOnly;
-          if (
-            needsVerify &&
-            (!reportedOptions ||
-              reportedOptions.storage !== config.storage ||
-              Boolean(reportedOptions.readOnly) !== config.readOnly)
-          ) {
-            error =
-              "Host did not honor requested storage/read-only options (update remote checkout).";
-            child.kill("SIGTERM");
-            return;
-          }
-          emit({ status: "Online" });
-        } else {
-          emit(data);
-        }
-      } catch {
-        emit({ error: "Unexpected host output" });
-      }
-    });
-    child.once("close", (code) => {
-      if (live.get(profile)?.child === child) live.delete(profile);
-      emit({
-        status: "Stopped",
-        pendingRestart: false,
-        runningConfig: null,
-        error: code === 0 ? "" : error.trim() || "Host disconnected",
-      });
-    });
-  }
-  function stopChild(child) {
+
+  function stopProcess(child) {
     return new Promise((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null)
         return resolve();
@@ -184,40 +209,332 @@ async function launch() {
       if (!child.stdin.writableEnded) child.stdin.end();
     });
   }
+
+  async function disconnectEntry(entry) {
+    entry.watcher?.close();
+    if (entry.kind === "socket") {
+      try {
+        if (!entry.socket.destroyed && entry.socket.writable) {
+          entry.socket.write(JSON.stringify({ op: "detach" }) + "\n");
+        }
+      } catch {}
+      await new Promise((resolve) => {
+        if (entry.socket.destroyed) return resolve();
+        const t = setTimeout(() => {
+          entry.socket.destroy();
+          resolve();
+        }, 1000);
+        entry.socket.once("close", () => {
+          clearTimeout(t);
+          resolve();
+        });
+        entry.socket.end();
+      });
+    } else if (entry.child) {
+      await stopProcess(entry.child);
+    }
+  }
+
+  function connect(index) {
+    const profile = getProfile(index);
+    const config = { ...profile };
+    if (live.has(profile)) return;
+    if (!validName(config.name) || !validHost(config.host))
+      throw Error("Invalid instance name or SSH host.");
+
+    const emit = (data) => {
+      const currentIndex = profiles.indexOf(profile);
+      if (currentIndex !== -1) publish(currentIndex, data);
+    };
+
+    const entry = {
+      kind: "process",
+      child: null,
+      socket: null,
+      config,
+      watcher: null,
+      status: "Starting",
+      codeChanged: false,
+    };
+
+    const watcher =
+      !config.host && config.projectDir
+        ? watchProject(config.projectDir, () => {
+            entry.codeChanged = true;
+            emit({ codeChanged: true });
+          })
+        : null;
+    entry.watcher = watcher;
+
+    if (config.mode === "daemon" && !config.host) {
+      if (!config.endpoint) {
+        watcher?.close();
+        throw Error("Set a Unix socket path or host:port endpoint first.");
+      }
+      const tcp = parseTcpEndpoint(config.endpoint);
+      const socket = tcp
+        ? createConnection({ host: tcp.host, port: tcp.port })
+        : createConnection({ path: config.endpoint });
+      entry.kind = "socket";
+      entry.socket = socket;
+      live.set(profile, entry);
+      emit({
+        status: "Starting",
+        pendingRestart: false,
+        codeChanged: false,
+        runningConfig: config,
+      });
+      let error = "";
+      socket.on("error", (e) => {
+        error = e.message;
+      });
+      const rl = createInterface({ input: socket });
+      rl.on("error", () => {});
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        try {
+          const data = JSON.parse(line);
+          if (data.ready) {
+            entry.status = "Online";
+            emit({ status: "Online" });
+          } else {
+            emit(data);
+          }
+        } catch {
+          emit({ error: "Unexpected daemon output" });
+        }
+      });
+      socket.once("close", (hadError) => {
+        rl.close();
+        watcher?.close();
+        if (live.get(profile) === entry) live.delete(profile);
+        emit({
+          status: "Stopped",
+          pendingRestart: false,
+          codeChanged: false,
+          runningConfig: null,
+          error: hadError ? error || "Daemon connection failed" : error || "",
+        });
+      });
+      return;
+    }
+
+    let child;
+    try {
+      if (config.mode === "observe") {
+        if (config.host)
+          throw Error(
+            "Zero-code SQLite observation is local-only (use Daemon or Managed stdio over SSH).",
+          );
+        if (!config.dbPath || !existsSync(config.dbPath))
+          throw Error(
+            "SQLite database not found: " + (config.dbPath || "(empty)"),
+          );
+        child = spawn(
+          process.execPath,
+          [join(import.meta.dirname, "observe.js"), "--", config.dbPath],
+          { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } },
+        );
+      } else if (config.mode === "daemon" && config.host) {
+        if (!config.endpoint)
+          throw Error("Set a remote Unix socket path or host:port endpoint.");
+        const tcp = parseTcpEndpoint(config.endpoint);
+        const sshArgs = [
+          "-T",
+          "-oBatchMode=yes",
+          "-oStrictHostKeyChecking=yes",
+          "-oConnectTimeout=10",
+        ];
+        if (tcp) {
+          sshArgs.push("-W", `${tcp.host}:${tcp.port}`, "--", config.host);
+        } else {
+          sshArgs.push(
+            "--",
+            config.host,
+            `exec socat STDIO UNIX-CONNECT:${shellQuote(config.endpoint)}`,
+          );
+        }
+        child = spawn("ssh", sshArgs);
+      } else {
+        // mode === "stdio" (managed external project)
+        if (!config.projectDir) throw Error("Set a project directory first.");
+        if (!config.command) throw Error("Set a launch command first.");
+        if (config.host) {
+          child = spawn("ssh", [
+            "-T",
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oConnectTimeout=10",
+            "--",
+            config.host,
+            `cd ${shellQuote(config.projectDir)} && exec ${config.command}`,
+          ]);
+        } else {
+          if (!existsSync(config.projectDir))
+            throw Error("Project directory not found: " + config.projectDir);
+          child = spawn("/bin/sh", ["-lc", config.command], {
+            cwd: config.projectDir,
+          });
+        }
+      }
+    } catch (e) {
+      watcher?.close();
+      throw e;
+    }
+
+    entry.child = child;
+    live.set(profile, entry);
+    emit({
+      status: "Starting",
+      pendingRestart: false,
+      codeChanged: false,
+      runningConfig: config,
+    });
+    let error = "";
+    child.stderr.on("data", (chunk) => {
+      error = (error + chunk).slice(-2000);
+    });
+    child.stdin.on("error", (e) => {
+      error = e.message;
+    });
+    child.on("error", (e) => {
+      error = e.message;
+    });
+    const rl = createInterface({ input: child.stdout });
+    rl.on("error", () => {});
+    rl.on("line", (line) => {
+      if (!line.trim()) return;
+      try {
+        const data = JSON.parse(line);
+        if (data.ready) {
+          entry.status = "Online";
+          emit({ status: "Online" });
+        } else {
+          emit(data);
+        }
+      } catch {
+        emit({ error: "Unexpected instance output" });
+      }
+    });
+    child.once("close", (code) => {
+      rl.close();
+      watcher?.close();
+      if (live.get(profile) === entry) live.delete(profile);
+      emit({
+        status: "Stopped",
+        pendingRestart: false,
+        codeChanged: false,
+        runningConfig: null,
+        error: code === 0 ? "" : error.trim() || "Instance disconnected",
+      });
+    });
+  }
+
   ipcMain.handle("control", async (event, index, op, value) => {
     if (
       event.sender !== win.webContents ||
       event.senderFrame !== win.webContents.mainFrame
     )
       throw Error("Invalid sender");
-    if (op === "profiles") return profiles;
-    if (op === "add") {
+
+    if (op === "profiles") {
+      // Re-hydrate live connection states if the renderer reloaded.
+      queueMicrotask(() => {
+        profiles.forEach((p, i) => {
+          const running = live.get(p);
+          if (!running) return;
+          publish(i, {
+            status: running.status,
+            runningConfig: running.config,
+            pendingRestart: !sameLaunch(running.config, p),
+            codeChanged: running.codeChanged,
+          });
+          const listCmd = JSON.stringify({ op: "list" }) + "\n";
+          try {
+            if (running.kind === "socket" && running.socket?.writable) {
+              running.socket.write(listCmd);
+            } else if (running.child?.stdin && !running.child.stdin.writableEnded) {
+              running.child.stdin.write(listCmd);
+            }
+          } catch {}
+        });
+      });
+      return profiles;
+    }
+
+    if (op === "pick-path") {
+      const kind = value?.kind || "dir";
+      const res = await dialog.showOpenDialog(win, {
+        title:
+          kind === "dir"
+            ? "Choose Pi.Durable project directory"
+            : kind === "sqlite"
+              ? "Choose SQLite database file"
+              : "Choose Unix socket file",
+        properties:
+          kind === "dir"
+            ? ["openDirectory", "createDirectory"]
+            : ["openFile"],
+        filters:
+          kind === "sqlite"
+            ? [{ name: "SQLite", extensions: ["sqlite", "db"] }]
+            : undefined,
+      });
+      return res.canceled ? null : res.filePaths[0] || null;
+    }
+
+    if (op === "inspect-project") {
+      const dir = String(value?.dir || "").trim();
+      return inspectProjectDir(dir);
+    }
+
+    if (op === "scaffold") {
+      const dir = String(value?.projectDir || "").trim();
       const name = String(value?.name || "").trim();
-      const host = String(value?.host || "").trim();
-      const storage = value?.storage === "memory" ? "memory" : "sqlite";
-      const readOnly = Boolean(value?.readOnly);
-      if (!validName(name) || !validHost(host))
-        throw Error("Invalid name or host");
-      if (profiles.some((p) => p.name === name && p.host === host))
-        throw Error("Already registered");
-      const entry = { name, host, storage, readOnly };
+      if (!dir) throw Error("Choose a target directory for the new project.");
+      if (!validName(name)) throw Error("Enter a valid project name.");
+      const created = scaffoldProject(dir, { name });
+      const entry = normalizeProfile({
+        name: created.name,
+        mode: "stdio",
+        host: "",
+        projectDir: created.projectDir,
+        command: created.command,
+        endpoint: created.endpoint,
+        dbPath: created.dbPath,
+      });
+      saveProfiles(file, [...profiles, entry]);
+      profiles.push(entry);
+      return { profiles, created };
+    }
+
+    if (op === "open-terminal") {
+      const profile = getProfile(index);
+      const cwd =
+        profile.projectDir ||
+        (profile.dbPath ? dirname(profile.dbPath) : "");
+      spawnPiTerminal({
+        cwd,
+        host: profile.host,
+        prompt: typeof value?.prompt === "string" ? value.prompt : "",
+      });
+      return { ok: true };
+    }
+
+    if (op === "add") {
+      const entry = normalizeProfile(value);
+      if (!validName(entry.name) || !validHost(entry.host))
+        throw Error("Invalid instance name or SSH host.");
       saveProfiles(file, [...profiles, entry]);
       profiles.push(entry);
       return profiles;
     }
+
     if (op === "edit") {
       const profile = getProfile(index);
-      const name = String(value?.name || "").trim();
-      const host = String(value?.host || "").trim();
-      const storage = value?.storage === "memory" ? "memory" : "sqlite";
-      const readOnly = Boolean(value?.readOnly);
-      if (!validName(name) || !validHost(host))
-        throw Error("Invalid name or host");
-      if (
-        profiles.some((p, i) => i !== index && p.name === name && p.host === host)
-      )
-        throw Error("Another instance already uses that name and host");
-      const updated = { name, host, storage, readOnly };
+      const updated = normalizeProfile(value);
+      if (!validName(updated.name) || !validHost(updated.host))
+        throw Error("Invalid instance name or SSH host.");
       const next = profiles.map((p, i) => (i === index ? updated : p));
       saveProfiles(file, next);
       Object.assign(profile, updated);
@@ -229,52 +546,65 @@ async function launch() {
       }
       return profiles;
     }
+
     if (op === "remove") {
-      if (profiles.length <= 1) throw Error("Keep at least one instance");
       const profile = getProfile(index);
       if (live.has(profile))
-        throw Error("Stop the instance before removing it");
+        throw Error("Disconnect or stop the instance before removing it.");
       const next = profiles.filter((_, i) => i !== index);
       saveProfiles(file, next);
       profiles.splice(index, 1);
       return profiles;
     }
-    if (op === "start") return start(index);
+
+    if (op === "start") return connect(index);
+
     if (op === "restart") {
       const profile = getProfile(index);
       const running = live.get(profile);
       if (running) {
         publish(index, { status: "Stopping" });
-        await stopChild(running.child);
+        await disconnectEntry(running);
       }
       const nextIndex = profiles.indexOf(profile);
-      if (nextIndex !== -1) start(nextIndex);
+      if (nextIndex !== -1) connect(nextIndex);
       return;
     }
+
     const profile = getProfile(index);
     const running = live.get(profile);
-    const child = running?.child;
-    if (!child || child.stdin.writableEnded)
-      throw Error("Start the instance first");
+    if (!running) throw Error("Connect or start the instance first.");
     if (op === "close") {
       publish(index, { status: "Stopping" });
-      child.stdin.end();
+      await disconnectEntry(running);
       return;
     }
-    child.stdin.write(JSON.stringify({ op, value }) + "\n");
+    const line = JSON.stringify({ op, value }) + "\n";
+    if (running.kind === "socket") {
+      if (running.socket.destroyed || !running.socket.writable)
+        throw Error("Daemon socket is not writable.");
+      running.socket.write(line);
+    } else {
+      if (!running.child || running.child.stdin.writableEnded)
+        throw Error("Instance process is not running.");
+      running.child.stdin.write(line);
+    }
   });
+
   let shuttingDown = false;
   app.on("before-quit", (e) => {
     if (shuttingDown || !live.size) return;
     e.preventDefault();
     shuttingDown = true;
-    const closing = [...live.values()].map(({ child }) => stopChild(child));
+    const closing = [...live.values()].map((entry) => disconnectEntry(entry));
     Promise.all(closing).finally(() => {
       app.quit();
     });
   });
+
   win.on("closed", () => {
     app.quit();
   });
+
   await win.loadFile("index.html");
 }

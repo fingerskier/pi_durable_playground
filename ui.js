@@ -16,70 +16,76 @@ const button = (name, fn, active, cls) => {
 };
 const json = (v) => JSON.stringify(v, null, 2);
 
-const SDK_CATALOG = [
+const MODE_LABELS = {
+  stdio: "Managed",
+  daemon: "Daemon",
+  observe: "Observe",
+};
+
+const GUIDELINES = [
   {
-    name: "registry",
+    name: "registry · Extensions & Tools",
     mode: "live",
-    desc: "Extensions, prompt sections, tools, and custom tasks. Install/uninstall publishes immediately and wakes the scheduler.",
+    desc: "Install or replace extensions in place via registry.install(defineExtension(...)). Publishes immediately and wakes blocked tasks without reopening the Harness.",
+    prompt:
+      "Inspect this Pi.Durable project's extensions and add a new replay-safe tool using defineTool() and defineExtension().",
   },
   {
-    name: "settings()",
+    name: "defineTool · Replay Safety & api.memo",
+    mode: "code",
+    desc: "Tools may replay after a crash. Use replay: 'safe' with idempotent side effects, and store deadlines/external IDs in api.memo(key, value, ctx) before returning { kind: 'sleep', until }.",
+    prompt:
+      "Audit all tools in this Pi.Durable project for replay safety and ensure timers or non-deterministic values use api.memo().",
+  },
+  {
+    name: "Subagent Delegation",
+    mode: "code",
+    desc: "Create task-owned child conversations inside api.commit() with ownership: { kind: 'task', taskId: api.taskId } and idempotent requestId so replays reuse the same child.",
+    prompt:
+      "Add or refine a subagent delegation tool in this Pi.Durable project using task-owned child conversations and idempotent requestId.",
+  },
+  {
+    name: "HarnessOptions.settings()",
     mode: "live",
-    desc: "HarnessSettings getter read at each use: toolExecution, steeringMode, followUpMode, afterFailedRun, restartLimit, compaction, retry, progress, retention.",
+    desc: "Pass a settings: () => ({ toolExecution, steeringMode, followUpMode, afterFailedRun, restartLimit, compaction }) getter to Harness.open() so policies update live.",
+    prompt:
+      "Wire a dynamic HarnessOptions.settings() getter in this Pi.Durable project for toolExecution, queue modes, afterFailedRun, and compaction policy.",
   },
   {
-    name: "models()",
-    mode: "live",
-    desc: "Provider & model registry getter called on each request (e.g., Offline faux, OpenAI).",
-  },
-  {
-    name: "pi.agent",
-    mode: "live",
-    desc: "Per-conversation AgentState via configure(): model, thinkingLevel, extensions, tools, modelTools, instructions, cwd, maxTurns, compaction.",
-  },
-  {
-    name: "env()",
-    mode: "live",
-    desc: "Per-conversation ExecutionEnv factory (filesystem/sandbox) resolved dynamically per use.",
-  },
-  {
-    name: "storage",
+    name: "Daemon Socket Bridge (serveSocket)",
     mode: "restart",
-    desc: "Durable SQLite file (<name>.sqlite) or ephemeral MemoryStorage. Fixed at Harness.open().",
+    desc: "Expose a Unix socket (./data/playground.sock) or TCP port via bridge.js serveSocket(harness, ...) so Pi Durable Studio can attach and detach without stopping the daemon.",
+    prompt:
+      "Ensure this Pi.Durable project exposes both --stdio and Unix socket daemon mode using bridge.js so Pi Durable Studio can attach and detach.",
   },
   {
-    name: "transport",
+    name: "Read-Only Storage Observer",
     mode: "restart",
-    desc: "Local Electron Node host or remote SSH companion process (user@host).",
+    desc: "Open any Pi.Durable SQLite database with Harness.open(storage, { readOnly: true }) to inspect conversations, entries, and task graphs with zero writes or lock contention.",
+    prompt:
+      "Explain how this Pi.Durable project stores SQLite state and verify it works cleanly with a concurrent readOnly observer.",
   },
   {
-    name: "readOnly",
-    mode: "restart",
-    desc: "Opens storage as a live read-only observer without recovering or running tasks. Reopen to write.",
-  },
-  {
-    name: "now / setTimer / onWake",
-    mode: "restart",
-    desc: "Clock and scheduler wakeup hooks (e.g., host timers or Durable Object alarms). Fixed at Harness.open().",
-  },
-  {
-    name: "identity / telemetry / conversationCreated",
-    mode: "restart",
-    desc: "Provider attribution headers, content-free telemetry adapter, and conversation creation commit hook.",
+    name: "Checkpoint & Task Migration",
+    mode: "code",
+    desc: "In-flight sleeping/waiting tasks in SQLite reference tool/task names and checkpoint shapes. Keep checkpoint schemas backward-compatible or add migration logic before renaming tasks.",
+    prompt:
+      "Review our Pi.Durable tools and tasks for checkpoint schema compatibility so in-flight durable tasks survive restarts safely.",
   },
 ];
 
 let profiles = await pi.send(0, "profiles"),
-  index = 0,
+  index = profiles.length ? 0 : -1,
   states = [],
   viewMode = "graph",
   selectedConv = "",
   selectedAgent = "",
-  selectedSettings = "",
   selectedRegistry = "",
-  selectedProfile = "";
+  selectedProfile = "",
+  inspectedDir = "",
+  projectMeta = null;
 
-const state = (i = index) => (states[i] ??= {});
+const state = (i = index) => (i >= 0 ? (states[i] ??= {}) : {});
 
 function error(message) {
   $("error").textContent = message || "";
@@ -101,11 +107,11 @@ function selectInstance(i) {
   index = i;
   selectedConv = "";
   selectedAgent = "";
-  selectedSettings = "";
   selectedRegistry = "";
   selectedProfile = "";
+  inspectedDir = "";
+  projectMeta = null;
   $("input").value = "";
-  $("prompt").value = state().prompt || "";
   $("editFeedback").hidden = true;
   error(state().error);
   render();
@@ -118,6 +124,19 @@ function setViewMode(mode) {
   $("graphView").hidden = mode !== "graph";
   $("convView").hidden = mode !== "conversation";
   if (mode === "graph") scheduleEdges();
+}
+
+function syncModeFields(prefix, mode) {
+  $(prefix + "DirWrap").hidden = mode === "observe";
+  $(prefix + "CmdWrap").hidden = mode !== "stdio";
+  $(prefix + "EndpointWrap").hidden = mode !== "daemon";
+  $(prefix + "DbWrap").hidden = mode !== "observe";
+}
+
+function actionVerb(mode, online) {
+  if (mode === "daemon") return online ? "Detach" : "Attach";
+  if (mode === "observe") return online ? "Close" : "Observe";
+  return online ? "Stop" : "Start";
 }
 
 pi.listen((i, data) => {
@@ -145,10 +164,6 @@ pi.listen((i, data) => {
   }
   if (i === index) {
     if (data.error !== undefined || activeResult) error(state().error);
-    if (data.prompt !== undefined && s.lastPrompt !== data.prompt) {
-      s.lastPrompt = data.prompt;
-      $("prompt").value = data.prompt;
-    }
     render();
   } else {
     sidebar();
@@ -161,15 +176,17 @@ function sidebar() {
     ...profiles.map((p, i) => {
       const st = states[i] || {};
       const active = st.runningConfig || p;
-      const statusText = st.pendingRestart
-        ? (st.status || "Online") + " · Restart"
-        : st.status || "Stopped";
+      const warn = st.pendingRestart
+        ? "Restart"
+        : st.codeChanged
+          ? "Code changed"
+          : "";
       const b = button(active.name, () => selectInstance(i), i === index);
       const flags = [
+        MODE_LABELS[active.mode] || active.mode,
         active.host || "Local",
-        active.storage === "memory" ? "Mem" : "SQLite",
-        active.readOnly ? "RO" : "",
-        statusText,
+        st.status || "Offline",
+        warn,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -181,7 +198,7 @@ function sidebar() {
   $("threads").replaceChildren(
     ...(s.conversations || []).map((c) =>
       button(
-        (c.owner ? "↳ Child " : "Conversation ") + c.id,
+        (c.owner ? "↳ Child " : "Conversation ") + "#" + c.id,
         () => {
           setViewMode("conversation");
           run("select", c.id);
@@ -211,17 +228,30 @@ function content(m) {
 
 function renderCatalog() {
   $("sdkCatalog").replaceChildren(
-    ...SDK_CATALOG.map((item) => {
+    ...GUIDELINES.map((item) => {
       const box = el("div", "", "catalog-item");
       const head = el("div", "", "catalog-head");
       const code = el("code", item.name);
       const pill = el(
         "span",
-        item.mode === "live" ? "Live" : "Restart",
+        item.mode === "live"
+          ? "Live"
+          : item.mode === "code"
+            ? "Code"
+            : "Restart",
         "pill " + item.mode,
       );
       head.append(code, pill);
       box.append(head, el("small", item.desc));
+      const actions = el("div", "", "catalog-actions");
+      actions.append(
+        button("Open in Pi CLI", () => {
+          if (index < 0)
+            return error("Select or add an instance first to open Pi CLI.");
+          run("open-terminal", { prompt: item.prompt });
+        }),
+      );
+      box.append(actions);
       return box;
     }),
   );
@@ -277,10 +307,48 @@ function renderGraph() {
     (_, i) => states[i]?.status === "Online",
   ).length;
   $("graphSummary").textContent =
-    `${profiles.length} instance${profiles.length === 1 ? "" : "s"} · ${onlineCount} online`;
+    `${profiles.length} external instance${profiles.length === 1 ? "" : "s"} · ${onlineCount} connected`;
 
   const instCol = $("graphInstances");
-  instCol.replaceChildren(el("div", "Instances", "graph-col-title"));
+  const detailCol = $("graphDetails");
+
+  if (!profiles.length) {
+    instCol.replaceChildren(el("div", "External Instances", "graph-col-title"));
+    const card = el("div", "", "node-card");
+    card.append(
+      el("strong", "Connect your first Pi.Durable project"),
+      el(
+        "small",
+        "Add an existing external Node.js Pi.Durable project (Managed stdio, Daemon socket, or zero-code SQLite observer), or scaffold a brand-new standalone project on disk.",
+      ),
+    );
+    const actions = el("div", "", "node-actions");
+    actions.append(
+      button("⚡ Scaffold project", openScaffoldDialog, false, "accent"),
+      button("＋ Add external instance", openAddDialog),
+    );
+    card.append(actions);
+    instCol.append(card);
+
+    detailCol.replaceChildren(
+      el("div", "How it works", "graph-col-title"),
+      (() => {
+        const info = el("div", "", "node-card");
+        info.append(
+          el("strong", "Studio + Pi CLI workflow"),
+          el(
+            "small",
+            "Each node is an independent Node.js project. Use Studio to observe conversations, tasks, and registry capabilities—and launch Pi CLI in any project directory to edit tools, hooks, or extensions.",
+          ),
+        );
+        return info;
+      })(),
+    );
+    scheduleEdges();
+    return;
+  }
+
+  instCol.replaceChildren(el("div", "External Instances", "graph-col-title"));
   profiles.forEach((p, i) => {
     const st = states[i] || {};
     const active = st.runningConfig || p;
@@ -298,21 +366,32 @@ function renderGraph() {
       el("strong", active.name),
       el(
         "span",
-        st.status || "Stopped",
+        st.status || "Offline",
         "pill" + (online ? " online" : ""),
       ),
     );
 
     const meta = el("div", "", "node-meta");
     meta.append(
+      el("span", MODE_LABELS[active.mode] || active.mode, "pill"),
       el("span", active.host ? "SSH: " + active.host : "Local", "pill"),
-      el("span", active.storage === "memory" ? "Memory" : "SQLite", "pill"),
-      el("span", active.readOnly ? "Read-only" : "Read-write", "pill"),
     );
+    if (st.runtimeOptions?.readOnly || active.mode === "observe") {
+      meta.append(el("span", "Read-only", "pill"));
+    }
     if (st.pendingRestart) {
       meta.append(el("span", "Restart to apply", "pill warn"));
     }
+    if (st.codeChanged) {
+      meta.append(el("span", "Code changed", "pill warn"));
+    }
 
+    const loc =
+      active.mode === "daemon"
+        ? active.endpoint
+        : active.mode === "observe"
+          ? active.dbPath
+          : active.projectDir;
     const convCount = st.conversations?.length || 0;
     const taskCount = Object.keys(st.graph?.tasks || {}).length;
     const stats = el("div", "", "node-stats");
@@ -321,13 +400,13 @@ function renderGraph() {
         "span",
         online
           ? `${convCount} conv${convCount === 1 ? "" : "s"} · ${taskCount} active task${taskCount === 1 ? "" : "s"}`
-          : "Not running",
+          : loc || "Not configured",
       ),
     );
 
     const actions = el("div", "", "node-actions");
     const powerBtn = button(
-      online ? "Stop" : "Start",
+      actionVerb(active.mode, online),
       (e) => {
         e.stopPropagation();
         selectInstance(i);
@@ -338,10 +417,11 @@ function renderGraph() {
     );
     powerBtn.disabled = busy;
     actions.append(powerBtn);
-    if (st.pendingRestart && online) {
+
+    if ((st.pendingRestart || st.codeChanged) && online) {
       actions.append(
         button(
-          "Restart",
+          active.mode === "daemon" ? "Reconnect" : "Restart",
           (e) => {
             e.stopPropagation();
             selectInstance(i);
@@ -350,6 +430,15 @@ function renderGraph() {
           false,
           "warn-btn",
         ),
+      );
+    }
+    if (active.projectDir || active.dbPath) {
+      actions.append(
+        button("Pi CLI", (e) => {
+          e.stopPropagation();
+          selectInstance(i);
+          runFor(i, "open-terminal", {});
+        }),
       );
     }
     if (online) {
@@ -366,20 +455,24 @@ function renderGraph() {
     instCol.append(card);
   });
 
-  const detailCol = $("graphDetails");
   const curProfile = profiles[index];
   const s = state();
+  const active = s.runningConfig || curProfile;
   const online = s.status === "Online";
   detailCol.replaceChildren(
-    el("div", `${curProfile.name} · Conversations`, "graph-col-title"),
+    el("div", `${active.name} · Conversations`, "graph-col-title"),
   );
   if (!online) {
     const empty = el("div", "", "node-card");
     empty.append(
-      el("strong", "Instance stopped"),
+      el("strong", "Instance not connected"),
       el(
         "small",
-        "Start this instance to inspect its live conversations and tasks, or edit its Launch Settings in the Restart tab.",
+        active.mode === "daemon"
+          ? "Start your daemon process and click Attach, or open the project in Pi CLI."
+          : active.mode === "observe"
+            ? "Click Observe to open this SQLite database read-only."
+            : "Click Start to launch this project's stdio bridge, or open it in Pi CLI.",
       ),
     );
     detailCol.append(empty);
@@ -430,39 +523,144 @@ function renderGraph() {
   scheduleEdges();
 }
 
+function renderProjectMeta() {
+  const box = $("projectMeta");
+  const profile = profiles[index];
+  if (!profile) {
+    box.replaceChildren();
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  if (profile.host) {
+    box.replaceChildren(
+      el("strong", "Remote SSH project"),
+      el("small", `${profile.host} · ${profile.projectDir || profile.endpoint}`),
+    );
+    return;
+  }
+  if (!profile.projectDir) {
+    box.replaceChildren(
+      el("strong", "No project directory set"),
+      el("small", "Set a project directory to inspect package.json and launch Pi CLI."),
+    );
+    return;
+  }
+  if (!projectMeta || projectMeta.dir !== profile.projectDir) {
+    box.replaceChildren(el("small", "Inspecting project directory…"));
+    return;
+  }
+  if (!projectMeta.exists) {
+    box.replaceChildren(
+      el("strong", "Directory not found"),
+      el("small", profile.projectDir),
+    );
+    return;
+  }
+  const lines = [
+    projectMeta.packageName
+      ? `Package: ${projectMeta.packageName}`
+      : "No package.json found",
+    projectMeta.piDurableVersion
+      ? `@earendil-works/pi-durable: ${projectMeta.piDurableVersion}`
+      : "@earendil-works/pi-durable not listed in package.json",
+    projectMeta.hasNodeModules
+      ? "node_modules: installed"
+      : "node_modules: missing (run npm install)",
+  ];
+  if (projectMeta.sqliteFiles?.length) {
+    lines.push("SQLite: " + projectMeta.sqliteFiles.join(", "));
+  }
+  if (projectMeta.socketFiles?.length) {
+    lines.push("Sockets: " + projectMeta.socketFiles.join(", "));
+  }
+  box.replaceChildren(
+    el("strong", profile.projectDir),
+    ...lines.map((l) => el("small", l)),
+  );
+}
+
+async function refreshProjectMeta(profile) {
+  if (!profile || profile.host || !profile.projectDir) return;
+  if (inspectedDir === profile.projectDir) return;
+  inspectedDir = profile.projectDir;
+  const dir = profile.projectDir;
+  try {
+    const info = await pi.send(0, "inspect-project", { dir });
+    if (profiles[index]?.projectDir === dir) {
+      projectMeta = info;
+      renderProjectMeta();
+    }
+  } catch {}
+}
+
 function render() {
   sidebar();
   const profile = profiles[index];
+  if (!profile) {
+    $("title").textContent = "No instance selected";
+    $("status").textContent = "Add an external project or scaffold a new one";
+    $("restartBadge").hidden = true;
+    $("codeBadge").hidden = true;
+    $("restartBtn").hidden = true;
+    $("remove").hidden = true;
+    $("power").hidden = true;
+    $("piCliBtn").hidden = true;
+    $("pendingNotice").hidden = true;
+    for (const id of ["threads", "new", "composer", "Live", "Instance", "Tasks", "Inspect"])
+      $(id).inert = true;
+    renderProjectMeta();
+    if (viewMode === "graph") renderGraph();
+    return;
+  }
+
   const s = state(),
     active = s.runningConfig || profile,
     online = s.status === "Online",
     busyPower = ["Starting", "Stopping"].includes(s.status),
-    readOnly = Boolean(s.runtimeOptions?.readOnly),
+    readOnly = Boolean(s.runtimeOptions?.readOnly || active.mode === "observe"),
+    needsAttention = Boolean(s.pendingRestart || s.codeChanged),
     docs = s.view?.docs || {},
     live = docs["pi.live"] || {},
     agent = docs["pi.agent"] || {};
 
   $("title").textContent = active.name + (s.id ? " / #" + s.id : "");
   $("restartBadge").hidden = !s.pendingRestart;
-  $("restartBtn").hidden = !s.pendingRestart || busyPower;
-  $("pendingNotice").hidden = !s.pendingRestart;
+  $("codeBadge").hidden = !s.codeChanged;
+  $("restartBtn").hidden = !needsAttention || !online || busyPower;
+  $("restartBtn").textContent =
+    active.mode === "daemon" ? "Reconnect" : "Restart";
+  $("pendingNotice").hidden = !needsAttention;
+  $("pendingText").textContent = s.codeChanged
+    ? active.mode === "daemon"
+      ? "Project files changed on disk. Restart your external daemon process, then Reconnect."
+      : "Project files changed on disk. Restart the instance to load updated code."
+    : "Saved connection settings differ from the active connection. Restart or reconnect to apply.";
+  $("restartNow").textContent =
+    active.mode === "daemon" ? "Reconnect now" : "Restart now";
+
   $("status").textContent = online
     ? (readOnly ? "Read-only" : live.run ? "Running" : "Idle") +
+      " · " +
+      (MODE_LABELS[active.mode] || active.mode) +
       " · " +
       (agent.model?.modelId || "no conversation") +
       " · " +
       (docs["pi.inbox"]?.items.length || 0) +
       " queued"
-    : (s.status || "Stopped") +
+    : (s.status || "Offline") +
       " · " +
-      (active.host || "Local") +
+      (MODE_LABELS[active.mode] || active.mode) +
       " · " +
-      (active.storage === "memory" ? "Memory" : "SQLite");
-  $("power").textContent = online ? "Stop instance" : "Start instance";
-  $("power").disabled = busyPower;
-  $("remove").hidden = online || busyPower || profiles.length <= 1;
+      (active.host || "Local");
 
-  // Live-only panes are inert when offline; Restart tab stays editable even when stopped!
+  $("power").hidden = false;
+  $("power").textContent = actionVerb(active.mode, online);
+  $("power").disabled = busyPower;
+  $("remove").hidden = online || busyPower;
+  $("piCliBtn").hidden = !(profile.projectDir || profile.dbPath);
+
+  $("Instance").inert = false;
   for (const id of ["threads", "Tasks", "Inspect"]) $(id).inert = !online;
   $("Live").inert = !online || readOnly;
   $("new").inert = !online || readOnly;
@@ -472,10 +670,16 @@ function render() {
   if (selectedProfile !== profileKey) {
     selectedProfile = profileKey;
     $("editName").value = profile.name;
+    $("editMode").value = profile.mode;
     $("editHost").value = profile.host || "";
-    $("editStorage").value = profile.storage || "sqlite";
-    $("editReadOnly").checked = Boolean(profile.readOnly);
+    $("editProjectDir").value = profile.projectDir || "";
+    $("editCommand").value = profile.command || "node index.js --stdio";
+    $("editEndpoint").value = profile.endpoint || "";
+    $("editDbPath").value = profile.dbPath || "";
+    syncModeFields("edit", profile.mode);
   }
+  renderProjectMeta();
+  refreshProjectMeta(profile);
 
   const convKey = [index, s.id, online].join(":");
   const convChanged = selectedConv !== convKey;
@@ -490,37 +694,26 @@ function render() {
     selectedRegistry = regKey;
     const exts = s.registry?.extensions || [];
     $("registryList").replaceChildren(
-      ...exts.flatMap((ext) => [
-        el("span", "ext:" + ext.name, "pill live"),
-        ...ext.sections.map((sec) => el("span", "sec:" + sec, "pill")),
-        ...ext.tools.map((t) => el("span", "tool:" + t.name, "pill")),
-      ]),
+      ...(exts.length
+        ? exts.flatMap((ext) => [
+            el("span", "ext:" + ext.name, "pill live"),
+            ...ext.sections.map((sec) => el("span", "sec:" + sec, "pill")),
+          ])
+        : [el("small", "No extensions reported by this instance.")]),
     );
-    const avail = s.registry?.availableTools || [];
-    $("toolToggles").replaceChildren(
-      ...avail.map((t) => {
-        const lbl = el("label", "", "tool-toggle");
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = Boolean(t.enabled);
-        cb.dataset.tool = t.name;
-        const info = el("div", "");
-        info.append(el("strong", t.name), el("small", t.description || ""));
-        lbl.append(cb, info);
-        return lbl;
-      }),
+    const tools = s.registry?.tools || [];
+    $("registryTools").replaceChildren(
+      ...(tools.length
+        ? tools.map((t) => {
+            const box = el("div", "", "tool-item");
+            box.append(
+              el("strong", t.name),
+              el("small", `${t.extension} · ${t.description || "no description"}`),
+            );
+            return box;
+          })
+        : [el("small", "No tools registered.")]),
     );
-  }
-
-  const settingsKey = [index, json(s.settings), online].join(":");
-  if (selectedSettings !== settingsKey && s.settings) {
-    selectedSettings = settingsKey;
-    $("setToolExec").value = s.settings.toolExecution || "parallel";
-    $("setSteer").value = s.settings.steeringMode || "one-at-a-time";
-    $("setFollowUp").value = s.settings.followUpMode || "one-at-a-time";
-    $("setAfterFail").value = s.settings.afterFailedRun || "keep";
-    $("setRestartLimit").value = s.settings.restartLimit || 5;
-    $("setCompact").checked = s.settings.compaction?.enabled !== false;
   }
 
   const agentKey = [
@@ -532,26 +725,28 @@ function render() {
   ].join(":");
   if (selectedAgent !== agentKey) {
     selectedAgent = agentKey;
+    const models = s.models || [];
     $("model").replaceChildren(
-      ...(s.models || []).map(
-        (m) =>
-          new Option(
-            m.provider === "faux" ? "Offline · Echo" : m.modelId,
-            json(m),
-            false,
-            m.provider === agent.model?.provider &&
-              m.modelId === agent.model?.modelId,
-          ),
-      ),
+      ...(models.length
+        ? models.map(
+            (m) =>
+              new Option(
+                m.provider === "faux" ? "Offline · Echo" : `${m.provider}/${m.modelId}`,
+                json(m),
+                false,
+                m.provider === agent.model?.provider &&
+                  m.modelId === agent.model?.modelId,
+              ),
+          )
+        : agent.model
+          ? [new Option(`${agent.model.provider}/${agent.model.modelId}`, json(agent.model), true, true)]
+          : []),
     );
     $("thinking").value = agent.thinkingLevel || "";
     $("limit").value = agent.maxTurns || 6;
     $("tools").checked = !agent.tools;
     $("agentInstructions").value = agent.instructions || "";
     $("agentCwd").value = agent.cwd || "";
-    $("auth").textContent = s.key
-      ? "OpenAI key available on host"
-      : "OpenAI requires OPENAI_API_KEY on host";
   }
 
   if (viewMode === "graph") renderGraph();
@@ -614,23 +809,20 @@ function render() {
       el(
         "h2",
         !online
-          ? "Start your playground"
+          ? "Connect to this instance"
           : readOnly
             ? "Read-only observer"
-            : "Try a durable run",
+            : "Ready for durable runs",
       ),
       el(
         "p",
         !online
-          ? "Start this instance to open its session and resume unfinished work."
+          ? "Click Start / Attach / Observe in the header to connect to this external Pi.Durable instance."
           : readOnly
-            ? "This instance is mounted read-only. You can inspect stored conversations and history without mutating state."
-            : "Send a message or try a tool. Offline Echo uses scripted replies and real Durable tasks.",
+            ? "Observing SQLite storage read-only. Inspect conversations, entries, and task graphs without mutating state."
+            : "Send a message to this conversation, or open the project in Pi CLI to customize its extensions and tools.",
       ),
     );
-    if (online && !readOnly && agent.model?.provider === "faux")
-      for (const cmd of ["/wait", "/delegate Hello"])
-        box.append(button(cmd, () => run("send", cmd)));
     log.append(box);
   }
   if (bottom || convChanged) log.scrollTop = log.scrollHeight;
@@ -661,12 +853,15 @@ $("modeConv").onclick = () => setViewMode("conversation");
 $("power").onclick = () => run(state().status === "Online" ? "close" : "start");
 $("restartBtn").onclick = () => run("restart");
 $("restartNow").onclick = () => run("restart");
+$("piCliBtn").onclick = () => run("open-terminal", {});
+$("editInPiCli").onclick = () => run("open-terminal", {});
+
 $("remove").onclick = async () => {
   const target = index;
   const { name } = profiles[target];
   if (
     !confirm(
-      `Remove "${name}" from the instance list? Database files on disk are not deleted.`,
+      `Remove "${name}" from Studio? Your external project files on disk are not deleted.`,
     )
   )
     return;
@@ -680,7 +875,8 @@ $("remove").onclick = async () => {
   if (rows) {
     profiles = rows;
     states.splice(target, 1);
-    if (index > target) index--;
+    if (!profiles.length) index = -1;
+    else if (index > target) index--;
     else index = Math.min(index, profiles.length - 1);
     selectInstance(index);
   }
@@ -689,26 +885,57 @@ $("remove").onclick = async () => {
 function openAddDialog() {
   $("dialogError").hidden = true;
   $("dialogError").textContent = "";
-  document.querySelector("dialog").showModal();
+  syncModeFields("add", $("addMode").value);
+  $("addDialog").showModal();
 }
+function openScaffoldDialog() {
+  $("scafError").hidden = true;
+  $("scafError").textContent = "";
+  $("scaffoldDialog").showModal();
+}
+
 $("add").onclick = openAddDialog;
 $("graphAdd").onclick = openAddDialog;
-$("cancel").onclick = () => document.querySelector("dialog").close();
+$("cancelAdd").onclick = () => $("addDialog").close();
+$("scaffoldBtn").onclick = openScaffoldDialog;
+$("graphScaffold").onclick = openScaffoldDialog;
+$("cancelScaf").onclick = () => $("scaffoldDialog").close();
 
-document.querySelector("form").onsubmit = async (e) => {
+$("addMode").onchange = () => syncModeFields("add", $("addMode").value);
+$("editMode").onchange = () => syncModeFields("edit", $("editMode").value);
+
+async function bindPicker(btnId, inputId, kind) {
+  $(btnId).onclick = async () => {
+    const picked = await pi.send(0, "pick-path", { kind });
+    if (picked) $(inputId).value = picked;
+  };
+}
+bindPicker("pickAddDir", "addProjectDir", "dir");
+bindPicker("pickAddEndpoint", "addEndpoint", "socket");
+bindPicker("pickAddDb", "addDbPath", "sqlite");
+bindPicker("pickEditDir", "editProjectDir", "dir");
+bindPicker("pickEditEndpoint", "editEndpoint", "socket");
+bindPicker("pickEditDb", "editDbPath", "sqlite");
+bindPicker("pickScafDir", "scafDir", "dir");
+
+$("addForm").onsubmit = async (e) => {
   e.preventDefault();
   $("dialogError").hidden = true;
   try {
-    const rows = await pi.send(index, "add", {
-      name: $("name").value.trim(),
-      host: $("host").value.trim(),
-      storage: $("addStorage").value,
-      readOnly: $("addReadOnly").checked,
+    const rows = await pi.send(0, "add", {
+      name: $("addName").value.trim(),
+      mode: $("addMode").value,
+      host: $("addHost").value.trim(),
+      projectDir: $("addProjectDir").value.trim(),
+      command: $("addCommand").value.trim(),
+      endpoint: $("addEndpoint").value.trim(),
+      dbPath: $("addDbPath").value.trim(),
     });
-    document.querySelector("dialog").close();
+    $("addDialog").close();
     if (rows) {
       profiles = rows;
       e.target.reset();
+      $("addCommand").value = "node index.js --stdio";
       selectInstance(rows.length - 1);
     }
   } catch (err) {
@@ -717,22 +944,51 @@ document.querySelector("form").onsubmit = async (e) => {
   }
 };
 
+$("scaffoldForm").onsubmit = async (e) => {
+  e.preventDefault();
+  $("scafError").hidden = true;
+  try {
+    const res = await pi.send(0, "scaffold", {
+      name: $("scafName").value.trim(),
+      projectDir: $("scafDir").value.trim(),
+    });
+    $("scaffoldDialog").close();
+    if (res?.profiles) {
+      profiles = res.profiles;
+      e.target.reset();
+      selectInstance(res.profiles.length - 1);
+      $("editFeedback").textContent =
+        "Project created! Run npm install (or click Open in Pi CLI) before starting.";
+      $("editFeedback").className = "ok-text";
+      $("editFeedback").hidden = false;
+    }
+  } catch (err) {
+    $("scafError").textContent = err.message;
+    $("scafError").hidden = false;
+  }
+};
+
 $("saveProfile").onclick = async () => {
   const target = index;
+  if (target < 0) return;
   $("editFeedback").hidden = true;
   const rows = await runFor(target, "edit", {
     name: $("editName").value.trim(),
+    mode: $("editMode").value,
     host: $("editHost").value.trim(),
-    storage: $("editStorage").value,
-    readOnly: $("editReadOnly").checked,
+    projectDir: $("editProjectDir").value.trim(),
+    command: $("editCommand").value.trim(),
+    endpoint: $("editEndpoint").value.trim(),
+    dbPath: $("editDbPath").value.trim(),
   });
   if (rows) {
     profiles = rows;
     selectedProfile = "";
+    inspectedDir = "";
     const running = states[target]?.status === "Online";
     $("editFeedback").textContent = running
-      ? "Saved. Restart the instance to apply launch changes."
-      : "Launch settings saved.";
+      ? "Saved. Restart or reconnect to apply connection changes."
+      : "Connection settings saved.";
     $("editFeedback").className = "ok-text";
     $("editFeedback").hidden = false;
     render();
@@ -760,38 +1016,16 @@ $("input").onkeydown = (e) => {
 };
 
 $("apply").onclick = () => {
-  if (!$("model").value) return error("Choose a model first.");
   const maxTurns = Number($("limit").value);
   if (!Number.isInteger(maxTurns) || maxTurns < 1)
     return error("Maximum tool rounds must be a whole number (1 or more).");
   run("configure", {
-    model: JSON.parse($("model").value),
+    model: $("model").value ? JSON.parse($("model").value) : undefined,
     maxTurns,
     tools: $("tools").checked,
     thinkingLevel: $("thinking").value,
     instructions: $("agentInstructions").value,
     cwd: $("agentCwd").value,
-  });
-};
-
-$("reload").onclick = () => {
-  const checkedTools = [
-    ...$("toolToggles").querySelectorAll("input[type=checkbox]:checked"),
-  ].map((cb) => cb.dataset.tool);
-  run("reload", { prompt: $("prompt").value, tools: checkedTools });
-};
-
-$("applySettings").onclick = () => {
-  const restartLimit = Number($("setRestartLimit").value);
-  if (!Number.isInteger(restartLimit) || restartLimit < 1)
-    return error("Restart limit must be a whole number (1 or more).");
-  run("settings", {
-    toolExecution: $("setToolExec").value,
-    steeringMode: $("setSteer").value,
-    followUpMode: $("setFollowUp").value,
-    afterFailedRun: $("setAfterFail").value,
-    restartLimit,
-    compaction: { enabled: $("setCompact").checked },
   });
 };
 

@@ -11,9 +11,15 @@
   </head>
   <body>
     <aside>
-      <h2><b>π</b> Durable <small>LAB</small></h2>
+      <h2><b>π</b> Durable <small>STUDIO</small></h2>
       <header>
-        INSTANCES<button id="add" title="Add instance">＋</button>
+        INSTANCES
+        <span class="row">
+          <button id="scaffoldBtn" title="Scaffold new Pi.Durable project">
+            ⚡
+          </button>
+          <button id="add" title="Add external instance">＋</button>
+        </span>
       </header>
       <nav id="instances"></nav>
       <header>
@@ -26,10 +32,11 @@
       <header>
         <section>
           <div class="title-row">
-            <strong id="title"></strong>
+            <strong id="title">No instance selected</strong>
             <span id="restartBadge" class="pill warn" hidden
               >Restart to apply</span
             >
+            <span id="codeBadge" class="pill warn" hidden>Code changed</span>
           </div>
           <small id="status"></small>
         </section>
@@ -38,16 +45,22 @@
             <button id="modeGraph" class="active">Graph</button>
             <button id="modeConv">Conversation</button>
           </div>
+          <button id="piCliBtn" title="Open Pi CLI in project directory" hidden>
+            Edit in Pi CLI
+          </button>
           <button id="restartBtn" class="warn-btn" hidden>Restart</button>
           <button id="remove" hidden>Remove</button>
-          <button id="power"></button>
+          <button id="power" hidden></button>
         </div>
       </header>
       <div id="error" hidden></div>
       <section id="graphView">
         <div class="graph-toolbar">
           <small id="graphSummary"></small>
-          <button id="graphAdd">＋ Add instance</button>
+          <div class="row">
+            <button id="graphScaffold">⚡ Scaffold project</button>
+            <button id="graphAdd" class="accent">＋ Add instance</button>
+          </div>
         </div>
         <div class="graph-stage" id="graphStage">
           <svg id="graphEdges" aria-hidden="true"></svg>
@@ -72,69 +85,24 @@
       </section>
     </main>
     <aside id="right">
-      <header>COMPONENTS</header>
+      <header>INSPECTOR &amp; GUIDE</header>
       <div class="row" id="tabs">
         <button data-tab="Live">Live</button>
-        <button data-tab="Restart">Restart</button>
+        <button data-tab="Instance">Instance</button>
+        <button data-tab="Guide">Guide</button>
         <button data-tab="Tasks">Tasks</button>
         <button data-tab="Inspect">Inspect</button>
       </div>
       <div id="Live">
         <div class="section-banner live-banner">
-          Live components · apply immediately without restarting
+          Live runtime · introspection &amp; per-conversation controls
         </div>
-        <header>EXTENSIONS &amp; REGISTRY</header>
+        <header>REGISTERED EXTENSIONS &amp; TOOLS</header>
         <div id="registryList" class="chip-list"></div>
-        <div id="toolToggles" class="tool-toggles"></div>
-        <label
-          >System instructions · all conversations<textarea
-            id="prompt"
-          ></textarea>
-        </label>
-        <button id="reload" class="wide">Reload extension</button>
-        <hr />
-        <header>HARNESS SETTINGS · INSTANCE-WIDE</header>
-        <label
-          >Tool execution<select id="setToolExec">
-            <option value="parallel">Parallel</option>
-            <option value="sequential">Sequential</option>
-          </select></label
-        >
-        <div class="row two-col">
-          <label
-            >Steering queue<select id="setSteer">
-              <option value="one-at-a-time">One at a time</option>
-              <option value="all">All</option>
-            </select></label
-          >
-          <label
-            >Follow-up queue<select id="setFollowUp">
-              <option value="one-at-a-time">One at a time</option>
-              <option value="all">All</option>
-            </select></label
-          >
-        </div>
-        <div class="row two-col">
-          <label
-            >After failed run<select id="setAfterFail">
-              <option value="keep">Keep queued</option>
-              <option value="continue">Continue</option>
-              <option value="withdraw">Withdraw</option>
-            </select></label
-          >
-          <label
-            >Restart limit<input type="number" min="1" id="setRestartLimit"
-          /></label>
-        </div>
-        <label class="inline-check"
-          ><input type="checkbox" id="setCompact" /> Auto-compaction
-          enabled</label
-        >
-        <button class="wide" id="applySettings">Apply harness settings</button>
+        <div id="registryTools" class="tool-list"></div>
         <hr />
         <header>CONVERSATION AGENT</header>
         <label>Model<select id="model"></select></label>
-        <small id="auth"></small>
         <div class="row two-col">
           <label
             >Thinking level<select id="thinking">
@@ -176,44 +144,72 @@
           ><button id="reset">Reset context</button>
         </div>
       </div>
-      <div id="Restart" hidden>
+      <div id="Instance" hidden>
         <div class="section-banner restart-banner">
-          Launch settings · saved now, restart required if running
+          External Pi.Durable project · edit code in Pi CLI, restart to apply
+          changes
         </div>
         <div id="pendingNotice" class="pending-box" hidden>
-          <span
-            >Saved changes differ from the running host process. Restart to
-            apply.</span
+          <span id="pendingText"
+            >Changes detected. Restart or reconnect to apply.</span
           >
-          <button id="restartNow" class="warn-btn">Restart now</button>
+          <button id="restartNow" class="warn-btn">Restart / Reconnect</button>
         </div>
-        <header>INSTANCE PROFILE</header>
+        <button class="wide accent" id="editInPiCli">
+          Open project in Pi CLI terminal
+        </button>
+        <div id="projectMeta" class="meta-card"></div>
+        <hr />
+        <header>CONNECTION PROFILE</header>
+        <label>Display name<input id="editName" /></label>
         <label
-          >Instance / database name<input
-            id="editName"
-            pattern="[A-Za-z0-9_\-]{1,48}"
-        /></label>
+          >Connection mode<select id="editMode">
+            <option value="stdio">Managed project (stdio)</option>
+            <option value="daemon">Attach to daemon (socket / TCP)</option>
+            <option value="observe">Observe SQLite (zero-code read-only)</option>
+          </select></label
+        >
         <label
           >SSH destination · optional<input
             id="editHost"
             placeholder="Leave blank for local"
         /></label>
-        <label
-          >Storage backend<select id="editStorage">
-            <option value="sqlite">SQLite (durable on disk)</option>
-            <option value="memory">Memory (ephemeral sandbox)</option>
-          </select></label
+        <label id="editDirWrap"
+          >Project directory
+          <div class="path-row">
+            <input id="editProjectDir" placeholder="/path/to/my-agent" />
+            <button type="button" id="pickEditDir">Browse</button>
+          </div></label
         >
-        <label class="inline-check"
-          ><input type="checkbox" id="editReadOnly" /> Read-only viewer
-          (observes storage without running tasks)</label
+        <label id="editCmdWrap"
+          >Launch command (stdio bridge)<input
+            id="editCommand"
+            placeholder="node index.js --stdio"
+        /></label>
+        <label id="editEndpointWrap"
+          >Daemon socket path or host:port
+          <div class="path-row">
+            <input
+              id="editEndpoint"
+              placeholder="/path/to/playground.sock or 127.0.0.1:4123"
+            />
+            <button type="button" id="pickEditEndpoint">Browse</button>
+          </div></label
+        >
+        <label id="editDbWrap"
+          >SQLite database path
+          <div class="path-row">
+            <input id="editDbPath" placeholder="/path/to/state.sqlite" />
+            <button type="button" id="pickEditDb">Browse</button>
+          </div></label
         >
         <small id="editFeedback" hidden></small>
-        <button class="wide accent" id="saveProfile">
-          Save launch settings
-        </button>
-        <hr />
-        <header>PI.DURABLE COMPONENT CATALOG</header>
+        <button class="wide" id="saveProfile">Save connection settings</button>
+      </div>
+      <div id="Guide" hidden>
+        <div class="section-banner live-banner">
+          Pi.Durable capabilities &amp; recipes · launch any recipe in Pi CLI
+        </div>
         <div id="sdkCatalog" class="catalog"></div>
       </div>
       <div id="Tasks" hidden>
@@ -237,41 +233,96 @@
         <pre id="raw"></pre>
       </div>
     </aside>
-    <dialog>
-      <form>
-        <h3>Add instance</h3>
+
+    <dialog id="addDialog">
+      <form id="addForm">
+        <h3>Add external Pi.Durable instance</h3>
         <label
-          >Database name<input
-            id="name"
-            required
-            pattern="[A-Za-z0-9_\-]{1,48}"
-            placeholder="reviewer"
+          >Display name<input id="addName" required placeholder="my-agent"
         /></label>
         <label
-          >SSH destination · optional<input
-            id="host"
-            placeholder="user@machine"
-        /></label>
-        <label
-          >Storage backend<select id="addStorage">
-            <option value="sqlite">SQLite (durable on disk)</option>
-            <option value="memory">Memory (ephemeral sandbox)</option>
+          >Connection mode<select id="addMode">
+            <option value="stdio">Managed project (stdio)</option>
+            <option value="daemon">Attach to daemon (socket / TCP)</option>
+            <option value="observe">Observe SQLite (zero-code read-only)</option>
           </select></label
         >
-        <label class="inline-check"
-          ><input type="checkbox" id="addReadOnly" /> Read-only viewer</label
+        <label
+          >SSH destination · optional<input
+            id="addHost"
+            placeholder="user@machine (leave blank for local)"
+        /></label>
+        <label id="addDirWrap"
+          >Project directory
+          <div class="path-row">
+            <input id="addProjectDir" placeholder="/path/to/my-agent" />
+            <button type="button" id="pickAddDir">Browse</button>
+          </div></label
         >
-        <small
-          >Leave SSH blank to run locally. Remote hosts require the playground
-          checkout and SSH key access.</small
+        <label id="addCmdWrap"
+          >Launch command<input
+            id="addCommand"
+            value="node index.js --stdio"
+        /></label>
+        <label id="addEndpointWrap" hidden
+          >Daemon socket path or host:port
+          <div class="path-row">
+            <input
+              id="addEndpoint"
+              placeholder="/path/to/playground.sock or 127.0.0.1:4123"
+            />
+            <button type="button" id="pickAddEndpoint">Browse</button>
+          </div></label
+        >
+        <label id="addDbWrap" hidden
+          >SQLite database file
+          <div class="path-row">
+            <input id="addDbPath" placeholder="/path/to/state.sqlite" />
+            <button type="button" id="pickAddDb">Browse</button>
+          </div></label
         >
         <small id="dialogError" class="err-text" hidden></small>
         <div class="row">
-          <button type="button" id="cancel">Cancel</button><i></i
+          <button type="button" id="cancelAdd">Cancel</button><i></i
           ><button class="accent">Add instance</button>
         </div>
       </form>
     </dialog>
+
+    <dialog id="scaffoldDialog">
+      <form id="scaffoldForm">
+        <h3>Scaffold new Pi.Durable project</h3>
+        <label
+          >Project name<input
+            id="scafName"
+            required
+            placeholder="my-durable-agent"
+        /></label>
+        <label
+          >Target directory
+          <div class="path-row">
+            <input
+              id="scafDir"
+              required
+              placeholder="/home/you/Projects/my-durable-agent"
+            />
+            <button type="button" id="pickScafDir">Browse</button>
+          </div></label
+        >
+        <small
+          >Creates a standalone Node.js project with package.json, index.js,
+          extensions/lab.js, and bridge.js (supports both daemon socket and
+          stdio). Run <code>npm install</code> in the directory (or via Pi CLI)
+          before starting.</small
+        >
+        <small id="scafError" class="err-text" hidden></small>
+        <div class="row">
+          <button type="button" id="cancelScaf">Cancel</button><i></i
+          ><button class="accent">Create project</button>
+        </div>
+      </form>
+    </dialog>
+
     <script type="module" src="ui.js"></script>
   </body>
 </html>
