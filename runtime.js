@@ -51,7 +51,10 @@ const delegate = defineTool({
       (tx) => tx.entry(AssistantEntry, result.answer),
       c,
     );
-    return text(entry.model[0].content.map((x) => x.text).join(" "));
+    const parts = (entry?.model?.[0]?.content || [])
+      .filter((x) => x.type === "text" && x.text)
+      .map((x) => x.text);
+    return text(parts.join("\n") || "(empty child reply)");
   },
 });
 const delay = defineTool({
@@ -93,10 +96,17 @@ export async function open(file, emit) {
   models.setProvider(faux.provider);
   models.setProvider(ai);
   const registry = createRegistry(),
-    config = file + ".json";
-  let prompt = existsSync(config)
-    ? JSON.parse(readFileSync(config, "utf8")).prompt
-    : "You are a concise, helpful assistant.";
+    config = file + ".json",
+    defaultPrompt = "You are a concise, helpful assistant.";
+  let prompt = defaultPrompt;
+  if (existsSync(config)) {
+    try {
+      const parsed = JSON.parse(readFileSync(config, "utf8"));
+      if (typeof parsed?.prompt === "string") prompt = parsed.prompt;
+    } catch {
+      prompt = defaultPrompt;
+    }
+  }
   function install(value) {
     registry.install(
       defineExtension({
@@ -116,7 +126,9 @@ export async function open(file, emit) {
   let current = await h.root(ctx, { agent: { model: offline, maxTurns: 6 } }),
     watch;
   const graph = await h.watchTaskGraph(ctx);
-  const sendGraph = (value) => emit({ graph: value });
+  const sendGraph = (value) => {
+    if (!closing) emit({ graph: value });
+  };
   sendGraph(graph.value);
   graph.start((call) => {
     if (call.kind === "value") sendGraph(call.value);
@@ -126,7 +138,9 @@ export async function open(file, emit) {
     await watch?.stop();
     current = c;
     watch = await c.watch(ctx);
-    const show = (value) => emit({ view: value, id: c.id });
+    const show = (value) => {
+      if (!closing && current === c) emit({ view: value, id: c.id });
+    };
     show(watch.value);
     watch.start((call) => {
       if (call.kind === "value") show(call.value);
@@ -160,8 +174,8 @@ export async function open(file, emit) {
     switch (op) {
       case "close":
         closing = true;
-        await watch.stop();
-        await graph.stop();
+        await watch?.stop();
+        await graph?.stop();
         await h.close(ctx);
         return;
       case "list":
@@ -180,6 +194,10 @@ export async function open(file, emit) {
         await select(await current.fork(value, ownerless, ctx));
         return list();
       case "configure":
+        if (!value?.model?.provider || !value?.model?.modelId)
+          throw Error("Choose a model first.");
+        if (!Number.isInteger(value.maxTurns) || value.maxTurns < 1)
+          throw Error("Maximum tool rounds must be a whole number (1 or more).");
         if (value.model.provider === "openai" && !process.env.OPENAI_API_KEY)
           throw Error("Set OPENAI_API_KEY on the host first.");
         await current.configure(
@@ -214,7 +232,7 @@ export async function open(file, emit) {
         s.wait(ctx)
           .then(async (result) => {
             if (!closing) {
-              emit({ result, id });
+              emit({ result, resultConversationId: id });
               await list();
             }
           })
@@ -230,11 +248,14 @@ export async function open(file, emit) {
       case "reset":
         return current.reset(value || undefined, ctx);
       case "history": {
+        const id = current.id;
         const page = await current.entries({}, 25, value || undefined, ctx);
-        return emit({ history: page });
+        return emit({ history: page, conversationId: id });
       }
-      case "inspect":
+      case "inspect": {
+        const id = current.id;
         return emit({
+          conversationId: id,
           inspection: {
             runtime: await h.inspect(ctx),
             usage: await h.usage(ctx),
@@ -243,6 +264,7 @@ export async function open(file, emit) {
             file,
           },
         });
+      }
       default:
         throw Error("Unknown operation");
     }

@@ -5,7 +5,10 @@ import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { open } from "./runtime.js";
 const name = process.argv[2] || "default";
-if (!/^[a-zA-Z0-9_-]{1,48}$/.test(name)) throw Error("Invalid instance name");
+if (!/^[a-zA-Z0-9_-]{1,48}$/.test(name)) {
+  console.error("Invalid instance name");
+  process.exit(1);
+}
 const dir = process.env.PI_PLAYGROUND_HOME || join(homedir(), ".pi-playground");
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = join(dir, name + ".sqlite");
@@ -14,20 +17,55 @@ const lock = new DatabaseSync(file + ".lock");
 try {
   lock.exec("BEGIN EXCLUSIVE");
 } catch {
-  throw Error("Instance already running");
+  lock.close();
+  console.error("Instance already running");
+  process.exit(1);
 }
+let broken = false;
+let stopping = false;
+process.stdout.on("error", () => {
+  broken = true;
+});
 const lines = createInterface({ input: process.stdin });
-const send = (data) => process.stdout.write(JSON.stringify(data) + "\n");
-const run = await open(file, send);
-send({ ready: true });
-for await (const line of lines) {
-  try {
-    const msg = JSON.parse(line);
-    if (msg.op === "close") break;
-    await run(msg);
-  } catch (e) {
-    send({ error: e.message });
+const stop = () => {
+  stopping = true;
+  lines.close();
+};
+lines.once("close", () => {
+  stopping = true;
+});
+process.once("SIGTERM", stop);
+process.once("SIGINT", stop);
+const send = (data) => {
+  if (!broken && !process.stdout.writableEnded)
+    process.stdout.write(JSON.stringify(data) + "\n");
+};
+let run;
+try {
+  run = await open(file, send);
+  if (!stopping) {
+    send({ ready: true });
+    for await (const line of lines) {
+      if (stopping) break;
+      if (!line.trim()) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.op === "close") break;
+        await run(msg);
+      } catch (e) {
+        send({ error: e.message });
+      }
+    }
   }
+} catch (e) {
+  console.error(e.message || String(e));
+  process.exitCode = 1;
+} finally {
+  lines.close();
+  if (run) {
+    try {
+      await run({ op: "close" });
+    } catch {}
+  }
+  lock.close();
 }
-await run({ op: "close" });
-lock.close();

@@ -196,6 +196,42 @@ article.user {
 article.user small {
   color: #a3c8ff;
 }
+article.toolResult {
+  background: #161d24;
+  border-left: 3px solid #48637a;
+  padding: 10px 14px;
+  margin: 6px 0;
+  border-radius: 0 8px 8px 0;
+}
+article.toolResult small {
+  color: #9ec5e6;
+}
+article.toolResult.err {
+  border-left-color: #d96b70;
+}
+article.toolResult.err small {
+  color: #f4a4a8;
+}
+article.meta {
+  border-top: 1px dashed #35414d;
+  border-bottom: 1px dashed #35414d;
+  padding: 10px 4px;
+  margin: 10px 0;
+  color: #a2afbd;
+}
+article.meta small {
+  color: #d9c084;
+}
+.notice {
+  font-size: 12px;
+  color: #93a1b3;
+  text-align: center;
+  padding: 6px 0 12px;
+}
+.err-text {
+  color: #f4a4a8;
+  margin-top: 8px;
+}
 #composer {
   background: #1b2026;
   padding: 12px;
