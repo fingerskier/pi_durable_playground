@@ -74,8 +74,12 @@ const GUIDELINES = [
   },
 ];
 
-let profiles = await pi.send(0, "profiles"),
-  index = profiles.length ? 0 : -1,
+let profiles = [],
+  globalProviders = [],
+  providerCatalog = { builtinIds: ["faux"], envHints: {}, modelsByProvider: {} },
+  editingProviderId = null,
+  index = -1,
+  initialized = false,
   states = [],
   viewMode = "graph",
   selectedModNode = "harness",
@@ -87,6 +91,178 @@ let profiles = await pi.send(0, "profiles"),
   selectedProfile = "",
   inspectedDir = "",
   projectMeta = null;
+
+function modelsForProvider(providerId) {
+  const custom =
+    globalProviders.find((p) => p.id === providerId)?.models || [];
+  const map = providerCatalog?.modelsByProvider;
+  const builtin =
+    map && Object.hasOwn(map, providerId) && Array.isArray(map[providerId])
+      ? map[providerId]
+      : [];
+  const seen = new Set();
+  const out = [];
+  for (const id of custom) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name: "custom", isCustom: true });
+  }
+  for (const m of builtin) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push({ id: m.id, name: m.name || m.id, isCustom: false });
+  }
+  return out;
+}
+
+function wireModelAutocomplete(input, getProviderId) {
+  const wrap = input.parentElement;
+  const menu = el("div", "", "autocomplete-menu");
+  menu.hidden = true;
+  wrap.append(menu);
+  let items = [];
+  let activeIdx = -1;
+
+  function close() {
+    menu.hidden = true;
+    activeIdx = -1;
+  }
+
+  function applySelection(idx) {
+    if (idx < 0 || idx >= items.length) return;
+    input.value = items[idx].id;
+    close();
+  }
+
+  function update() {
+    const query = input.value.trim().toLowerCase();
+    const tokens = query ? query.split(/\s+/) : [];
+    const all = modelsForProvider(getProviderId());
+    items = all
+      .filter((m) => {
+        if (!tokens.length) return true;
+        const hay = (m.id + " " + m.name).toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      })
+      .slice(0, 40);
+    if (!items.length) return close();
+    activeIdx = -1;
+    menu.replaceChildren(
+      ...items.map((m, idx) => {
+        const row = el("div", "", "autocomplete-item");
+        row.append(
+          el("span", m.id),
+          el("small", m.isCustom ? "custom" : m.name !== m.id ? m.name : ""),
+        );
+        row.onmousedown = (e) => {
+          e.preventDefault();
+          applySelection(idx);
+        };
+        return row;
+      }),
+    );
+    menu.hidden = false;
+  }
+
+  function highlight(next) {
+    if (!items.length) return;
+    activeIdx = (next + items.length) % items.length;
+    [...menu.children].forEach((c, idx) => {
+      c.classList.toggle("active", idx === activeIdx);
+      if (idx === activeIdx) c.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  input.addEventListener("focus", update);
+  input.addEventListener("input", update);
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (e) => {
+    if (menu.hidden) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      highlight(activeIdx < 0 ? 0 : activeIdx + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      highlight(activeIdx < 0 ? items.length - 1 : activeIdx - 1);
+    } else if ((e.key === "Enter" || e.key === "Tab") && activeIdx >= 0) {
+      e.preventDefault();
+      applySelection(activeIdx);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  });
+  return { refresh: () => !menu.hidden && update() };
+}
+
+function renderProvidersDialog() {
+  const list = $("providersList");
+  list.replaceChildren(
+    ...globalProviders.map((p) => {
+      const b = el(
+        "button",
+        "",
+        "provider-row" + (editingProviderId === p.id ? " active" : ""),
+      );
+      b.type = "button";
+      b.onclick = () => loadProviderForm(p);
+      const count = modelsForProvider(p.id).length;
+      b.append(
+        el("strong", p.label),
+        el(
+          "small",
+          [p.id, p.envVar || (p.builtin ? "built-in" : "custom"), `${count} models`]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+      );
+      return b;
+    }),
+  );
+}
+
+function loadProviderForm(p) {
+  $("provError").hidden = true;
+  if (!p) {
+    editingProviderId = null;
+    $("providerFormTitle").textContent = "Add provider";
+    $("provBuiltinPick").value = "";
+    $("provId").value = "";
+    $("provId").readOnly = false;
+    $("provLabel").value = "";
+    $("provEnv").value = "";
+    $("provBaseUrl").value = "";
+    $("provModels").value = "";
+    $("deleteProviderBtn").hidden = true;
+  } else {
+    editingProviderId = p.id;
+    $("providerFormTitle").textContent = `Edit provider · ${p.id}`;
+    $("provBuiltinPick").value = providerCatalog.builtinIds.includes(p.id)
+      ? p.id
+      : "";
+    $("provId").value = p.id;
+    $("provId").readOnly = true;
+    $("provLabel").value = p.label;
+    $("provEnv").value = p.envVar || "";
+    $("provBaseUrl").value = p.baseUrl || "";
+    $("provModels").value = (p.models || []).join("\n");
+    $("deleteProviderBtn").hidden = p.id === "faux";
+  }
+  renderProvidersDialog();
+}
+
+function openProvidersDialog() {
+  const pick = $("provBuiltinPick");
+  pick.replaceChildren(
+    new Option("— Custom or choose Pi AI built-in —", ""),
+    ...(providerCatalog?.builtinIds || []).map((id) => {
+      const count = (providerCatalog.modelsByProvider?.[id] || []).length;
+      return new Option(`${id} (${count} models)`, id);
+    }),
+  );
+  loadProviderForm(globalProviders[0] || null);
+  $("providersDialog").showModal();
+}
 
 const state = (i = index) => (i >= 0 ? (states[i] ??= {}) : {});
 
@@ -173,6 +349,7 @@ pi.listen((i, data) => {
         ? "Unanswered (" + (data.result.reason || "no action needed") + ")"
         : "";
   }
+  if (!initialized) return;
   if (i === index) {
     if (data.error !== undefined || activeResult) error(state().error);
     if (data.projectChangedAt) {
@@ -659,6 +836,7 @@ function renderModuleGraph(force = false) {
     projectMeta?.hasAgentConfig || false,
     projectMeta?.usesAgentConfig || false,
     projectMeta?.agentConfigError || "",
+    json(globalProviders),
     json(projectMeta?.agentConfig),
     json(projectMeta?.modules),
   ].join(":");
@@ -1076,21 +1254,45 @@ function renderModuleInspector(cfg, modules) {
   }
 
   if (selectedModNode === "models") {
+    const known = [...globalProviders];
+    for (const id of cfg.models.providers || []) {
+      if (!known.some((p) => p.id === id)) {
+        known.push({ id, label: id, envVar: "", builtin: false, models: [] });
+      }
+    }
+    if (
+      cfg.models.default?.provider &&
+      !known.some((p) => p.id === cfg.models.default.provider)
+    ) {
+      known.push({
+        id: cfg.models.default.provider,
+        label: cfg.models.default.provider,
+        envVar: "",
+        builtin: false,
+        models: [],
+      });
+    }
+
     const head = el("div", "", "mod-prop-head");
-    head.append(
-      el("strong", "Models & Providers · agent.config.json"),
+    const headBtns = el("div", "", "row");
+    headBtns.append(
+      button("⚙ Manage providers…", openProvidersDialog),
       button(
         "Save models",
         () =>
           saveConfigPatch((c) => {
-            const providers = [];
-            if ($("modProvFaux").checked) providers.push("faux");
-            if ($("modProvOpenai").checked) providers.push("openai");
-            if (!providers.length) providers.push("faux");
+            const checked = [
+              ...inspector.querySelectorAll(
+                "input[data-provider-id]:checked",
+              ),
+            ].map((cb) => cb.dataset.providerId);
+            const defProv = $("modDefProvider").value;
+            if (defProv && !checked.includes(defProv)) checked.push(defProv);
+            if (!checked.length) checked.push("faux");
             c.models = {
-              providers,
+              providers: checked,
               default: {
-                provider: $("modDefProvider").value,
+                provider: defProv || checked[0],
                 modelId: $("modDefModelId").value.trim() || "faux-1",
               },
             };
@@ -1099,41 +1301,71 @@ function renderModuleInspector(cfg, modules) {
         "accent",
       ),
     );
+    head.append(el("strong", "Models & Providers · agent.config.json"), headBtns);
+
+    const checks = el("div", "", "provider-checks");
+    for (const p of known) {
+      const lbl = el("label", "", "inline-check");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.dataset.providerId = p.id;
+      cb.checked = cfg.models.providers.includes(p.id);
+      const txt = p.builtin
+        ? p.envVar
+          ? `${p.label} (${p.envVar})`
+          : p.label
+        : `${p.label} (custom)`;
+      lbl.append(cb, document.createTextNode(txt));
+      checks.append(lbl);
+    }
+
+    const customNote = known.some(
+      (p) => !p.builtin && cfg.models.providers.includes(p.id),
+    )
+      ? el(
+          "small",
+          "Note: custom providers require wiring their client/baseUrl in your project's entrypoint (use Edit in Pi CLI).",
+        )
+      : null;
+
     const grid = el("div", "", "mod-prop-grid");
-
-    const provBox = el("div", "");
-    const fLbl = el("label", "", "inline-check");
-    const fCb = document.createElement("input");
-    fCb.type = "checkbox";
-    fCb.id = "modProvFaux";
-    fCb.checked = cfg.models.providers.includes("faux");
-    fLbl.append(fCb, document.createTextNode("Offline Echo (faux)"));
-
-    const oLbl = el("label", "", "inline-check");
-    const oCb = document.createElement("input");
-    oCb.type = "checkbox";
-    oCb.id = "modProvOpenai";
-    oCb.checked = cfg.models.providers.includes("openai");
-    oLbl.append(oCb, document.createTextNode("OpenAI (OPENAI_API_KEY)"));
-    provBox.append(fLbl, oLbl);
-
     const defPLbl = el("label", "Default provider");
     const defPSel = el("select", "");
     defPSel.id = "modDefProvider";
-    defPSel.append(
-      new Option("faux", "faux", false, cfg.models.default.provider === "faux"),
-      new Option("openai", "openai", false, cfg.models.default.provider === "openai"),
-    );
+    for (const p of known) {
+      defPSel.append(
+        new Option(
+          `${p.label} (${p.id})`,
+          p.id,
+          false,
+          cfg.models.default.provider === p.id,
+        ),
+      );
+    }
     defPLbl.append(defPSel);
 
-    const defMLbl = el("label", "Default model ID");
+    const defMLbl = el("label", "Default model ID (type to autocomplete)");
+    const acWrap = el("div", "", "autocomplete-wrap");
     const defMInp = el("input", "");
     defMInp.id = "modDefModelId";
+    defMInp.autocomplete = "off";
+    defMInp.placeholder = "Start typing a model ID…";
     defMInp.value = cfg.models.default.modelId;
-    defMLbl.append(defMInp);
+    acWrap.append(defMInp);
+    defMLbl.append(acWrap);
 
-    grid.append(provBox, defPLbl, defMLbl);
-    inspector.append(head, grid, note);
+    const ac = wireModelAutocomplete(defMInp, () => defPSel.value);
+    defPSel.onchange = () => {
+      const list = modelsForProvider(defPSel.value);
+      if (list.length && !list.some((m) => m.id === defMInp.value.trim())) {
+        defMInp.value = list[0].id;
+      }
+      ac.refresh();
+    };
+
+    grid.append(defPLbl, defMLbl);
+    if (customNote) inspector.append(head, checks, grid, customNote, note);
+    else inspector.append(head, checks, grid, note);
     return;
   }
 
@@ -1654,6 +1886,95 @@ $("scaffoldBtn").onclick = openScaffoldDialog;
 $("graphScaffold").onclick = openScaffoldDialog;
 $("cancelScaf").onclick = () => $("scaffoldDialog").close();
 
+$("providersBtn").onclick = openProvidersDialog;
+$("closeProviders").onclick = () => $("providersDialog").close();
+$("newProviderBtn").onclick = () => loadProviderForm(null);
+$("provBuiltinPick").onchange = () => {
+  const id = $("provBuiltinPick").value;
+  if (!id) return;
+  const existing = globalProviders.find((p) => p.id === id);
+  if (existing) return loadProviderForm(existing);
+  editingProviderId = null;
+  $("providerFormTitle").textContent = "Add built-in provider";
+  $("provId").value = id;
+  $("provId").readOnly = false;
+  $("provLabel").value = id.charAt(0).toUpperCase() + id.slice(1);
+  $("provEnv").value = providerCatalog?.envHints?.[id] || "";
+  $("provBaseUrl").value = "";
+  $("provModels").value = "";
+  $("deleteProviderBtn").hidden = true;
+};
+
+function refreshModelsInspectorPreservingDraft() {
+  if (viewMode !== "modules" || selectedModNode !== "models") return;
+  const draftModel = $("modDefModelId")?.value;
+  const draftProv = $("modDefProvider")?.value;
+  const draftChecked = new Set(
+    [
+      ...$("moduleInspector").querySelectorAll(
+        "input[data-provider-id]:checked",
+      ),
+    ].map((cb) => cb.dataset.providerId),
+  );
+  renderModuleGraph(true);
+  if (draftProv && $("modDefProvider")) {
+    const hasOpt = [...$("modDefProvider").options].some(
+      (o) => o.value === draftProv,
+    );
+    if (hasOpt) $("modDefProvider").value = draftProv;
+  }
+  if (draftModel !== undefined && $("modDefModelId")) {
+    $("modDefModelId").value = draftModel;
+  }
+  for (const cb of $("moduleInspector").querySelectorAll(
+    "input[data-provider-id]",
+  )) {
+    if (draftChecked.has(cb.dataset.providerId)) cb.checked = true;
+  }
+}
+
+$("providerForm").onsubmit = async (e) => {
+  e.preventDefault();
+  $("provError").hidden = true;
+  const entry = {
+    id: $("provId").value.trim().toLowerCase(),
+    label: $("provLabel").value.trim(),
+    envVar: $("provEnv").value.trim(),
+    baseUrl: $("provBaseUrl").value.trim(),
+    models: $("provModels").value,
+  };
+  const next = editingProviderId
+    ? globalProviders.map((p) => (p.id === editingProviderId ? entry : p))
+    : [...globalProviders, entry];
+  try {
+    const res = await pi.send(0, "save-providers", next);
+    globalProviders = res.providers;
+    providerCatalog = res.catalog;
+    const saved = globalProviders.find((p) => p.id === entry.id);
+    loadProviderForm(saved || null);
+    refreshModelsInspectorPreservingDraft();
+  } catch (err) {
+    $("provError").textContent = err.message;
+    $("provError").hidden = false;
+  }
+};
+
+$("deleteProviderBtn").onclick = async () => {
+  if (!editingProviderId || editingProviderId === "faux") return;
+  $("provError").hidden = true;
+  const next = globalProviders.filter((p) => p.id !== editingProviderId);
+  try {
+    const res = await pi.send(0, "save-providers", next);
+    globalProviders = res.providers;
+    providerCatalog = res.catalog;
+    loadProviderForm(globalProviders[0] || null);
+    refreshModelsInspectorPreservingDraft();
+  } catch (err) {
+    $("provError").textContent = err.message;
+    $("provError").hidden = false;
+  }
+};
+
 $("addMode").onchange = () => syncModeFields("add", $("addMode").value);
 $("editMode").onchange = () => syncModeFields("edit", $("editMode").value);
 
@@ -1818,4 +2139,14 @@ $("moduleStage").addEventListener("scroll", scheduleModuleEdges);
 renderCatalog();
 $("tabs").firstElementChild.click();
 setViewMode("graph");
+
+const [provRes, initialProfiles] = await Promise.all([
+  pi.send(0, "providers-state"),
+  pi.send(0, "profiles"),
+]);
+globalProviders = provRes.providers;
+providerCatalog = provRes.catalog;
+profiles = initialProfiles;
+index = profiles.length ? 0 : -1;
+initialized = true;
 render();

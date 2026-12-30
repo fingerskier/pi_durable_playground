@@ -73,7 +73,13 @@ export function normalizeAgentConfig(raw) {
       : 4123;
 
   const providers = Array.isArray(src.models?.providers)
-    ? [...new Set(src.models.providers.filter((p) => ["faux", "openai"].includes(p)))]
+    ? [
+        ...new Set(
+          src.models.providers
+            .map((p) => String(p || "").trim().toLowerCase())
+            .filter((p) => /^[a-z0-9][a-z0-9_-]{0,47}$/.test(p)),
+        ),
+      ]
     : ["faux", "openai"];
   if (!providers.length) providers.push("faux");
   const defaultProvider =
@@ -433,7 +439,7 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   Harness,
   MemoryStorage,
@@ -482,8 +488,10 @@ if (enabledProviders.has("faux")) {
   faux.setResponses([reply]);
   models.setProvider(faux.provider);
 }
-if (enabledProviders.has("openai")) {
-  models.setProvider(openaiProvider());
+for (const provider of builtinProviders()) {
+  if (enabledProviders.has(provider.id)) {
+    models.setProvider(provider);
+  }
 }
 
 const registry = createRegistry();

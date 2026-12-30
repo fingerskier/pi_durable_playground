@@ -11,6 +11,11 @@ import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  getBuiltinCatalog,
+  loadProviders,
+  saveProviders,
+} from "./providers.js";
+import {
   inspectProjectDir,
   saveAgentConfig,
   scaffoldProject,
@@ -159,7 +164,9 @@ else
 async function launch() {
   await app.whenReady();
   const file = join(app.getPath("userData"), "instances.json");
+  const providersFile = join(app.getPath("userData"), "providers.json");
   const profiles = loadProfiles(file);
+  let providers = loadProviders(providersFile);
   const live = new Map();
   const win = new BrowserWindow({
     width: 1420,
@@ -440,6 +447,16 @@ async function launch() {
       event.senderFrame !== win.webContents.mainFrame
     )
       throw Error("Invalid sender");
+
+    if (op === "providers-state") {
+      return { providers, catalog: getBuiltinCatalog() };
+    }
+
+    if (op === "save-providers") {
+      const saved = saveProviders(providersFile, value);
+      providers = saved;
+      return { providers, catalog: getBuiltinCatalog() };
+    }
 
     if (op === "profiles") {
       // Re-hydrate live connection states if the renderer reloaded.

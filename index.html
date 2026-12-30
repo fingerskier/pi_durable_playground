@@ -26,7 +26,10 @@
         CONVERSATIONS<button id="new" title="Create conversation">＋</button>
       </header>
       <nav id="threads"></nav>
-      <footer>PI DURABLE · 1.12.0</footer>
+      <footer class="side-footer">
+        <button id="providersBtn" class="wide">⚙ Global Providers</button>
+        <small>PI DURABLE · 1.12.0</small>
+      </footer>
     </aside>
     <main>
       <header>
@@ -340,6 +343,74 @@
           ><button class="accent">Create project</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="providersDialog" class="wide-dialog">
+      <div class="mod-prop-head">
+        <h3>Global Providers</h3>
+        <button type="button" id="closeProviders">Close</button>
+      </div>
+      <small
+        >Providers configured here appear in every project's Models &amp;
+        Providers inspector, with offline model ID autocomplete from
+        @earendil-works/pi-ai plus your custom models. API keys stay in your
+        host environment variables.</small
+      >
+      <div class="providers-layout">
+        <div class="providers-list-col">
+          <div class="mod-prop-head">
+            <strong>Configured</strong>
+            <button type="button" id="newProviderBtn">＋ New</button>
+          </div>
+          <div id="providersList" class="providers-list"></div>
+        </div>
+        <form id="providerForm" class="providers-form-col">
+          <strong id="providerFormTitle">Add provider</strong>
+          <label
+            >Quick-fill from Pi AI built-in catalog
+            <select id="provBuiltinPick"></select
+          ></label>
+          <div class="row two-col">
+            <label
+              >Provider ID<input
+                id="provId"
+                required
+                pattern="[a-z0-9][a-z0-9_\-]{0,47}"
+                placeholder="anthropic"
+            /></label>
+            <label
+              >Display label<input
+                id="provLabel"
+                required
+                placeholder="Anthropic"
+            /></label>
+          </div>
+          <div class="row two-col">
+            <label
+              >API key env var (hint)<input
+                id="provEnv"
+                placeholder="ANTHROPIC_API_KEY"
+            /></label>
+            <label
+              >Base URL · optional<input
+                id="provBaseUrl"
+                placeholder="http://127.0.0.1:11434/v1"
+            /></label>
+          </div>
+          <label
+            >Custom / favorite model IDs (one per line or comma-separated)<textarea
+              id="provModels"
+              placeholder="claude-sonnet-4-5&#10;qwen2.5-coder:32b"
+            ></textarea
+          ></label>
+          <small id="provError" class="err-text" hidden></small>
+          <div class="row">
+            <button type="button" id="deleteProviderBtn" hidden>Delete</button
+            ><i></i>
+            <button class="accent" type="submit">Save provider</button>
+          </div>
+        </form>
+      </div>
     </dialog>
 
     <script type="module" src="ui.js"></script>
