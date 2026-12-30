@@ -239,46 +239,48 @@ function parseModuleHints(source) {
 }
 
 function scanExtensionModules(dir, disabledList = []) {
-  const extDir = join(dir, "extensions");
-  if (!existsSync(extDir)) return [];
   const disabled = new Set(disabledList);
-  let entries;
-  try {
-    entries = readdirSync(extDir).sort();
-  } catch {
-    return [];
-  }
   const modules = [];
-  for (const file of entries) {
-    if (!/\.(js|mjs|cjs|ts|mts)$/.test(file)) continue;
-    const fullPath = join(extDir, file);
-    let st;
+  for (const relDir of ["extensions", "src/extensions"]) {
+    const extDir = join(dir, relDir);
+    if (!existsSync(extDir)) continue;
+    let entries;
     try {
-      st = lstatSync(fullPath);
+      entries = readdirSync(extDir).sort();
     } catch {
       continue;
     }
-    if (!st.isFile()) continue;
-    let hints = {
-      extensionName: null,
-      tools: [],
-      sections: [],
-      tasks: [],
-      hasHooks: false,
-    };
-    if (st.size <= 65536) {
+    for (const file of entries) {
+      if (!/\.(js|mjs|cjs|ts|mts)$/.test(file)) continue;
+      const fullPath = join(extDir, file);
+      let st;
       try {
-        hints = parseModuleHints(readFileSync(fullPath, "utf8"));
-      } catch {}
+        st = lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (!st.isFile()) continue;
+      let hints = {
+        extensionName: null,
+        tools: [],
+        sections: [],
+        tasks: [],
+        hasHooks: false,
+      };
+      if (st.size <= 65536) {
+        try {
+          hints = parseModuleHints(readFileSync(fullPath, "utf8"));
+        } catch {}
+      }
+      const autoLoaded = relDir === "extensions" && /\.(js|mjs)$/.test(file);
+      modules.push({
+        file,
+        relPath: relDir + "/" + file,
+        autoLoaded,
+        enabled: autoLoaded && !disabled.has(file),
+        ...hints,
+      });
     }
-    const autoLoaded = /\.(js|mjs)$/.test(file);
-    modules.push({
-      file,
-      relPath: "extensions/" + file,
-      autoLoaded,
-      enabled: autoLoaded && !disabled.has(file),
-      ...hints,
-    });
   }
   return modules;
 }
@@ -638,14 +640,16 @@ export function inspectProjectDir(dir) {
     }
   }
 
+  let entrypoint = null;
   let usesAgentConfig = false;
-  const indexPath = join(dir, "index.js");
-  if (existsSync(indexPath)) {
+  for (const candidate of ["index.js", "index.ts", "src/index.js", "src/index.ts"]) {
+    const p = join(dir, candidate);
+    if (!existsSync(p)) continue;
+    entrypoint = candidate;
     try {
-      usesAgentConfig = readFileSync(indexPath, "utf8").includes(
-        "agent.config.json",
-      );
+      usesAgentConfig = readFileSync(p, "utf8").includes("agent.config.json");
     } catch {}
+    break;
   }
 
   const modules = scanExtensionModules(
@@ -679,6 +683,7 @@ export function inspectProjectDir(dir) {
     hasAgentConfig,
     agentConfig,
     agentConfigError,
+    entrypoint,
     usesAgentConfig,
     modules,
     sqliteFiles,

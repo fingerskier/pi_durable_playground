@@ -69,8 +69,11 @@ footer {
   margin: 6px 0 12px;
 }
 main header {
-  min-height: 80px;
+  min-height: 72px;
+  padding: 10px 0;
   border-bottom: 1px solid #2a3037;
+  flex-wrap: wrap;
+  row-gap: 8px;
 }
 strong {
   font-size: 18px;
@@ -303,6 +306,8 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 12px;
 }
 .graph-stage {
@@ -468,6 +473,18 @@ textarea {
   border-radius: 8px;
   font-size: 12px;
   margin-bottom: 14px;
+}
+.section-banner.with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.section-banner.with-action button {
+  padding: 4px 10px;
+  font-size: 12px;
+  flex-shrink: 0;
 }
 .live-banner {
   background: #182b24;

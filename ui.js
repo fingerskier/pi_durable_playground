@@ -815,13 +815,13 @@ function renderModuleGraph(force = false) {
       `Restart limit: ${cfg?.settings?.restartLimit ?? 5} · Compaction: ${cfg?.settings?.compaction?.enabled === false ? "off" : "on"}`,
     ],
   );
+  const entryFile = projectMeta.entrypoint || "index.js";
   const hubActions = el("div", "", "node-actions");
   hubActions.append(
-    button("Edit index.js in Pi CLI", (e) => {
+    button(`Edit ${entryFile} in Pi CLI`, (e) => {
       e.stopPropagation();
       run("open-terminal", {
-        prompt:
-          "Inspect index.js in this Pi.Durable project and help me customize its Harness wiring.",
+        prompt: `Inspect ${entryFile} in this Pi.Durable project and help me customize its Harness wiring.`,
       });
     }),
   );
@@ -955,13 +955,24 @@ function renderModuleInspector(cfg, modules) {
   }
 
   if (!projectMeta.usesAgentConfig) {
-    inspector.append(
+    const entryFile = projectMeta.entrypoint || "index.js";
+    const banner = el("div", "", "section-banner restart-banner with-action");
+    banner.append(
       el(
-        "div",
-        "Note: index.js does not appear to read agent.config.json yet — click Edit index.js in Pi CLI to wire it up.",
-        "section-banner restart-banner",
+        "span",
+        `Note: ${entryFile} does not appear to read agent.config.json yet.`,
+      ),
+      button(
+        `Wire ${entryFile} in Pi CLI`,
+        () =>
+          run("open-terminal", {
+            prompt: `Update ${entryFile} in this Pi.Durable project to read agent.config.json (storage, transport, models, settings, prompt, and extensions.disabled) and auto-load enabled extension modules.`,
+          }),
+        false,
+        "warn-btn",
       ),
     );
+    inspector.append(banner);
   }
 
   const note = el("small", "", "ok-text");
