@@ -1,9 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import { createModels } from "@earendil-works/pi-ai";
-import {
-  builtinProviders,
-  googleAiUltraProvider,
-} from "@earendil-works/pi-ai/providers/all";
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -15,7 +10,6 @@ import {
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { FileCredentialStore, OAuthClientStore } from "./auth-store.js";
 import {
   getBuiltinCatalog,
   loadProviders,
@@ -102,7 +96,7 @@ function findTerminal() {
   return null;
 }
 
-function spawnPiTerminal({ cwd, host, prompt }) {
+function spawnTerminalCommand({ cwd, host, localCmd, remoteCmd }) {
   const term = findTerminal();
   if (!term)
     throw Error(
@@ -111,12 +105,11 @@ function spawnPiTerminal({ cwd, host, prompt }) {
   let cmdArgs;
   if (host) {
     const remoteDir = cwd ? `cd ${shellQuote(cwd)} && ` : "";
-    const piPart = prompt ? `exec pi ${shellQuote(prompt)}` : "exec pi";
-    cmdArgs = ["ssh", "-t", "--", host, remoteDir + piPart];
+    cmdArgs = ["ssh", "-t", "--", host, remoteDir + remoteCmd];
   } else {
     if (!cwd || !existsSync(cwd))
       throw Error("Project directory does not exist: " + (cwd || "(empty)"));
-    cmdArgs = prompt ? ["pi", prompt] : ["pi"];
+    cmdArgs = localCmd;
   }
 
   let args;
@@ -137,6 +130,15 @@ function spawnPiTerminal({ cwd, host, prompt }) {
     stdio: "ignore",
   });
   child.unref();
+}
+
+function spawnPiTerminal({ cwd, host, prompt }) {
+  return spawnTerminalCommand({
+    cwd,
+    host,
+    localCmd: prompt ? ["pi", prompt] : ["pi"],
+    remoteCmd: prompt ? `exec pi ${shellQuote(prompt)}` : "exec pi",
+  });
 }
 
 function watchProject(dir, onChange) {
@@ -171,15 +173,8 @@ async function launch() {
   await app.whenReady();
   const file = join(app.getPath("userData"), "instances.json");
   const providersFile = join(app.getPath("userData"), "providers.json");
-  const authStore = new FileCredentialStore(
-    join(app.getPath("userData"), "auth.json"),
-  );
-  const oauthClients = new OAuthClientStore(
-    join(app.getPath("userData"), "oauth-clients.json"),
-  );
   const profiles = loadProfiles(file);
   let providers = loadProviders(providersFile);
-  let activeOAuth = null;
   const live = new Map();
   const win = new BrowserWindow({
     width: 1420,
@@ -461,189 +456,36 @@ async function launch() {
     )
       throw Error("Invalid sender");
 
-    async function safeAuthStatus() {
-      let authStatus = {};
-      let authError = "";
-      let oauthClientStatus = {};
-      try {
-        authStatus = await authStore.statusSummary();
-      } catch (e) {
-        authError = e.message || String(e);
-      }
-      try {
-        oauthClientStatus = await oauthClients.statusSummary();
-      } catch {}
-      if (
-        !oauthClientStatus["google-ai-ultra"] &&
-        process.env.GOOGLE_AI_ULTRA_CLIENT_ID &&
-        process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET
-      ) {
-        oauthClientStatus["google-ai-ultra"] = {
-          configured: true,
-          clientIdHint: "from env",
-        };
-      }
-      return { authStatus, authError, oauthClientStatus };
-    }
-
-    if (op === "save-oauth-client") {
-      const providerId = String(value?.providerId || "").trim().toLowerCase();
-      if (!providerId) throw Error("Missing providerId");
-      await oauthClients.save(providerId, {
-        clientId: value?.clientId,
-        clientSecret: value?.clientSecret,
-      });
-      return { ...(await safeAuthStatus()), authFile: authStore.filePath };
-    }
-
     if (op === "providers-state") {
-      return {
-        providers,
-        catalog: getBuiltinCatalog(),
-        ...(await safeAuthStatus()),
-        authFile: authStore.filePath,
-      };
+      return { providers, catalog: getBuiltinCatalog() };
     }
 
     if (op === "save-providers") {
       const saved = saveProviders(providersFile, value);
       providers = saved;
-      return {
-        providers,
-        catalog: getBuiltinCatalog(),
-        ...(await safeAuthStatus()),
-        authFile: authStore.filePath,
-      };
+      return { providers, catalog: getBuiltinCatalog() };
     }
 
-    if (op === "oauth-prompt-reply") {
-      if (activeOAuth?.resolvePrompt) {
-        const fn = activeOAuth.resolvePrompt;
-        activeOAuth.resolvePrompt = null;
-        activeOAuth.rejectPrompt = null;
-        fn(String(value?.text || "").trim());
-      }
-      return { ok: true };
-    }
-
-    if (op === "oauth-cancel") {
-      if (activeOAuth) {
-        activeOAuth.controller.abort();
-        if (activeOAuth.rejectPrompt) {
-          activeOAuth.rejectPrompt(Error("OAuth sign-in cancelled"));
-        }
-      }
-      return { ok: true };
-    }
-
-    if (op === "oauth-logout") {
+    if (op === "login-on-host") {
+      const profile = getProfile(index);
       const providerId = String(value?.providerId || "").trim().toLowerCase();
-      if (!providerId) throw Error("Missing providerId");
-      await authStore.delete(providerId);
-      return {
-        authStatus: await authStore.statusSummary(),
-        authFile: authStore.filePath,
-      };
-    }
-
-    if (op === "oauth-login") {
-      const providerId = String(value?.providerId || "").trim().toLowerCase();
-      if (!providerId) throw Error("Missing providerId");
-      if (activeOAuth) {
-        throw Error("Another OAuth sign-in is already in progress.");
+      if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(providerId)) {
+        throw Error("Invalid provider ID");
       }
-      const models = createModels({ credentials: authStore });
-      for (const p of builtinProviders()) models.setProvider(p);
-      if (providerId === "google-ai-ultra") {
-        let clientId = String(value?.clientId || "").trim();
-        let clientSecret = String(value?.clientSecret || "").trim();
-        if (clientId && clientSecret) {
-          await oauthClients.save(providerId, { clientId, clientSecret });
-        } else {
-          const stored = await oauthClients.read(providerId);
-          clientId = stored?.clientId || process.env.GOOGLE_AI_ULTRA_CLIENT_ID || "";
-          clientSecret =
-            stored?.clientSecret || process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET || "";
-        }
-        if (!clientId || !clientSecret) {
-          throw Error(
-            "Enter your Google AI Ultra Client ID and Client Secret above (or set GOOGLE_AI_ULTRA_CLIENT_ID and GOOGLE_AI_ULTRA_CLIENT_SECRET).",
-          );
-        }
-        models.setProvider(googleAiUltraProvider({ clientId, clientSecret }));
-      }
-      const controller = new AbortController();
-      activeOAuth = { controller, resolvePrompt: null, rejectPrompt: null };
-      try {
-        await models.login(providerId, "oauth", {
-          signal: controller.signal,
-          notify(ev) {
-            if (ev.type === "auth_url") {
-              if (/^https:\/\//i.test(ev.url)) {
-                shell.openExternal(ev.url).catch(() => {});
-              }
-              publish(-1, {
-                oauthEvent: {
-                  providerId,
-                  type: "auth_url",
-                  url: ev.url,
-                  instructions: ev.instructions || "",
-                },
-              });
-            } else if (ev.type === "device_code") {
-              const uri = ev.verificationUriComplete || ev.verificationUri;
-              if (/^https:\/\//i.test(uri)) {
-                shell.openExternal(uri).catch(() => {});
-              }
-              publish(-1, {
-                oauthEvent: {
-                  providerId,
-                  type: "device_code",
-                  userCode: ev.userCode,
-                  url: uri,
-                },
-              });
-            } else if (ev.type === "progress" || ev.type === "info") {
-              publish(-1, {
-                oauthEvent: {
-                  providerId,
-                  type: "progress",
-                  message: ev.message,
-                },
-              });
-            }
-          },
-          prompt(p) {
-            return new Promise((resolve, reject) => {
-              if (controller.signal.aborted) {
-                return reject(Error("OAuth sign-in cancelled"));
-              }
-              activeOAuth.resolvePrompt = resolve;
-              activeOAuth.rejectPrompt = reject;
-              publish(-1, {
-                oauthPrompt: {
-                  providerId,
-                  type: p.type || "text",
-                  message:
-                    p.message ||
-                    "Paste the authorization code or redirect URL:",
-                  placeholder: p.placeholder || "",
-                  options: Array.isArray(p.options) ? p.options : null,
-                  default: p.default || "",
-                },
-              });
-            });
-          },
-        });
-        publish(-1, { oauthEvent: null, oauthPrompt: null });
-        return {
-          ...(await safeAuthStatus()),
-          authFile: authStore.filePath,
-        };
-      } finally {
-        activeOAuth = null;
-        publish(-1, { oauthPrompt: null });
-      }
+      const cwd =
+        profile.projectDir ||
+        (profile.dbPath ? dirname(profile.dbPath) : "");
+      spawnTerminalCommand({
+        cwd,
+        host: profile.host,
+        localCmd: [
+          "/bin/sh",
+          "-lc",
+          `npm run login -- ${shellQuote(providerId)}; echo ""; echo "Done. Press Enter to close."; read _`,
+        ],
+        remoteCmd: `npm run login -- ${shellQuote(providerId)}; echo ""; echo "Done. Press Enter to close."; read _`,
+      });
+      return { ok: true };
     }
 
     if (op === "profiles") {

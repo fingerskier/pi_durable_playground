@@ -56,6 +56,51 @@ function listModels(models) {
   return out;
 }
 
+const HOST_ENV_HINTS = {
+  openai: "OPENAI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+  google: "GEMINI_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+  xai: "XAI_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  groq: "GROQ_API_KEY",
+  mistral: "MISTRAL_API_KEY",
+  together: "TOGETHER_API_KEY",
+  fireworks: "FIREWORKS_API_KEY",
+  cerebras: "CEREBRAS_API_KEY",
+};
+
+async function summarizeProviderAuth(models, credentials) {
+  const out = {};
+  const stored = new Map();
+  if (credentials?.list) {
+    try {
+      for (const info of await credentials.list()) {
+        stored.set(info.providerId, info.type);
+      }
+    } catch {}
+  }
+  const resolved = typeof models === "function" ? models() : models;
+  const providerIds = new Set(stored.keys());
+  if (resolved && typeof resolved.getProviders === "function") {
+    for (const p of resolved.getProviders()) {
+      if (p?.id) providerIds.add(p.id);
+    }
+  }
+  for (const id of providerIds) {
+    if (id === "faux") {
+      out[id] = { authenticated: true, source: "offline" };
+    } else if (stored.has(id)) {
+      out[id] = { authenticated: true, source: stored.get(id) };
+    } else if (Object.hasOwn(HOST_ENV_HINTS, id) && process.env[HOST_ENV_HINTS[id]]) {
+      out[id] = { authenticated: true, source: "env" };
+    } else {
+      out[id] = { authenticated: false, source: "none" };
+    }
+  }
+  return out;
+}
+
 /**
  * Create a multi-client controller around any Pi.Durable Harness.
  * Clients can attach and detach independently (essential for daemon/socket mode)
@@ -65,6 +110,7 @@ export function createController(harness, options = {}) {
   const readOnly = Boolean(options.readOnly);
   const registry = options.registry || null;
   const models = options.models || null;
+  const credentials = options.credentials || null;
   const info = options.info || {};
   const defaultAgent = options.defaultAgent || undefined;
 
@@ -112,10 +158,12 @@ export function createController(harness, options = {}) {
 
     async function list() {
       const conversations = await scanAllConversations();
+      const providerAuth = await summarizeProviderAuth(models, credentials);
       safeEmit({
         conversations,
         registry: summarizeRegistry(registry),
         models: listModels(models),
+        providerAuth,
         runtimeOptions: { readOnly, ...info },
       });
     }
@@ -257,6 +305,7 @@ export function createController(harness, options = {}) {
               agent: conv ? await conv.agent(ctx) : null,
               context: conv ? await conv.context(ctx) : null,
               registry: summarizeRegistry(registry),
+              providerAuth: await summarizeProviderAuth(models, credentials),
               runtimeOptions: { readOnly, ...info },
             },
           });

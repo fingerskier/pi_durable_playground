@@ -82,12 +82,6 @@ let profiles = [],
     envHints: {},
     modelsByProvider: {},
   },
-  oauthStatus = {},
-  oauthClientStatus = {},
-  studioAuthFile = "",
-  oauthBusyProvider = null,
-  activeOAuthEvent = null,
-  activeOAuthPrompt = null,
   editingProviderId = null,
   index = -1,
   initialized = false,
@@ -218,18 +212,15 @@ function renderProvidersDialog() {
       b.type = "button";
       b.onclick = () => loadProviderForm(p);
       const count = modelsForProvider(p.id).length;
-      const signedIn = Boolean(oauthStatus?.[p.id]?.loggedIn);
       b.append(
         el("strong", p.label),
         el(
           "small",
           [
             p.id,
-            signedIn
-              ? "OAuth ✓"
-              : p.oauthSupported
-                ? "OAuth"
-                : p.envVar || (p.builtin ? "built-in" : "custom"),
+            p.oauthSupported
+              ? "OAuth"
+              : p.envVar || (p.builtin ? "built-in" : "custom"),
             `${count} models`,
           ]
             .filter(Boolean)
@@ -241,100 +232,9 @@ function renderProvidersDialog() {
   );
 }
 
-function renderOAuthInteractive(providerId) {
-  const ev =
-    activeOAuthEvent && activeOAuthEvent.providerId === providerId
-      ? activeOAuthEvent
-      : null;
-  if (!ev) {
-    $("oauthLiveMsg").hidden = true;
-  } else if (ev.type === "auth_url") {
-    $("oauthLiveMsg").textContent =
-      "Browser opened for sign-in: " +
-      ev.url +
-      (ev.instructions ? " · " + ev.instructions : "");
-    $("oauthLiveMsg").hidden = false;
-  } else if (ev.type === "device_code") {
-    $("oauthLiveMsg").textContent = `Enter code ${ev.userCode} at ${ev.url}`;
-    $("oauthLiveMsg").hidden = false;
-  } else if (ev.message) {
-    $("oauthLiveMsg").textContent = ev.message;
-    $("oauthLiveMsg").hidden = false;
-  }
-
-  const pr =
-    activeOAuthPrompt && activeOAuthPrompt.providerId === providerId
-      ? activeOAuthPrompt
-      : null;
-  $("oauthPromptBox").hidden = !pr;
-  if (!pr) return;
-  $("oauthPromptMsg").textContent = pr.message || "";
-  if (pr.type === "select" && Array.isArray(pr.options) && pr.options.length) {
-    $("oauthTextRow").hidden = true;
-    $("oauthSelectOptions").hidden = false;
-    $("oauthSelectOptions").replaceChildren(
-      ...pr.options.map((opt) =>
-        button(
-          opt.label || opt.id,
-          () => {
-            activeOAuthPrompt = null;
-            $("oauthPromptBox").hidden = true;
-            pi.send(0, "oauth-prompt-reply", { text: opt.id });
-          },
-          false,
-          opt.id === pr.default ? "accent" : "",
-        ),
-      ),
-    );
-  } else {
-    $("oauthSelectOptions").hidden = true;
-    $("oauthTextRow").hidden = false;
-    $("oauthPromptInput").value = "";
-    $("oauthPromptInput").placeholder = pr.placeholder || pr.message || "";
-    $("oauthPromptInput").focus();
-  }
-}
-
-function updateOAuthBox(providerId, oauthSupported) {
-  const box = $("oauthBox");
-  const show = Boolean(providerId && oauthSupported);
-  box.hidden = !show;
-  if (!show) return;
-  const info = oauthStatus?.[providerId];
-  const signedIn = Boolean(info?.loggedIn);
-  const busy = oauthBusyProvider === providerId;
-  $("oauthStatusTitle").textContent = `OAuth · ${providerId}`;
-  $("oauthStatusPill").textContent = busy
-    ? "Signing in…"
-    : signedIn
-      ? "Signed in"
-      : "Not signed in";
-  $("oauthStatusPill").className =
-    "pill" + (signedIn ? " online" : busy ? " warn" : "");
-  $("oauthStoreNote").textContent = studioAuthFile
-    ? `Credentials stored in ${studioAuthFile} (0600)`
-    : "";
-  $("oauthLoginBtn").disabled = Boolean(oauthBusyProvider);
-  $("oauthLoginBtn").textContent = signedIn
-    ? "Re-authenticate (OAuth)"
-    : "Sign in with OAuth";
-  $("oauthCancelBtn").hidden = !busy;
-  $("oauthLogoutBtn").hidden = !signedIn || busy;
-  const needsClient = providerId === "google-ai-ultra";
-  $("oauthClientFields").hidden = !needsClient;
-  if (needsClient) {
-    const cInfo = oauthClientStatus?.[providerId];
-    $("oauthClientHint").textContent = cInfo?.configured
-      ? `Client keys saved (${cInfo.clientIdHint}, 0600)`
-      : "Stored locally in oauth-clients.json (0600)";
-  }
-  renderOAuthInteractive(providerId);
-}
-
 function loadProviderForm(p) {
   $("provError").hidden = true;
   $("provFeedback").hidden = true;
-  $("oauthLiveMsg").hidden = true;
   if (!p) {
     editingProviderId = null;
     $("providerFormTitle").textContent = "Add provider";
@@ -347,7 +247,6 @@ function loadProviderForm(p) {
     $("provBaseUrl").value = "";
     $("provModels").value = "";
     $("deleteProviderBtn").hidden = true;
-    updateOAuthBox("", false);
   } else {
     editingProviderId = p.id;
     $("providerFormTitle").textContent = `Edit provider · ${p.id}`;
@@ -362,13 +261,6 @@ function loadProviderForm(p) {
     $("provBaseUrl").value = p.baseUrl || "";
     $("provModels").value = (p.models || []).join("\n");
     $("deleteProviderBtn").hidden = p.id === "faux";
-    updateOAuthBox(
-      p.id,
-      Boolean(
-        p.oauthSupported ||
-          providerCatalog?.oauthCapableIds?.includes(p.id),
-      ),
-    );
   }
   renderProvidersDialog();
 }
@@ -449,13 +341,7 @@ function actionVerb(mode, online) {
 }
 
 pi.listen((i, data) => {
-  if (i === -1) {
-    if ("oauthEvent" in data) activeOAuthEvent = data.oauthEvent;
-    if ("oauthPrompt" in data) activeOAuthPrompt = data.oauthPrompt;
-    const currentId = $("provId")?.value?.trim().toLowerCase();
-    if (currentId) renderOAuthInteractive(currentId);
-    return;
-  }
+  if (i < 0) return;
   const s = (states[i] ??= {});
   if (data.status === "Starting") {
     states[i] = { ...data };
@@ -966,7 +852,7 @@ function renderModuleGraph(force = false) {
     projectMeta?.usesAgentConfig || false,
     projectMeta?.agentConfigError || "",
     json(globalProviders),
-    json(oauthStatus),
+    json(state().providerAuth),
     json(projectMeta?.agentConfig),
     json(projectMeta?.modules),
   ].join(":");
@@ -1442,9 +1328,9 @@ function renderModuleInspector(cfg, modules) {
       cb.type = "checkbox";
       cb.dataset.providerId = p.id;
       cb.checked = cfg.models.providers.includes(p.id);
-      const signedIn = Boolean(oauthStatus?.[p.id]?.loggedIn);
-      const tag = signedIn
-        ? "OAuth ✓"
+      const hostInfo = state().providerAuth?.[p.id];
+      const tag = hostInfo?.authenticated
+        ? `${hostInfo.source} ✓`
         : p.oauthSupported
           ? "OAuth"
           : p.builtin
@@ -1499,23 +1385,20 @@ function renderModuleInspector(cfg, modules) {
       ac.refresh();
     };
 
-    const authLbl = el("label", "OAuth credentials file (models.authFile)");
+    const authLbl = el("label", "Host OAuth credentials file (models.authFile)");
     const authRow = el("div", "", "path-row");
     const authInp = el("input", "");
     authInp.id = "modAuthFile";
     authInp.value = cfg.models.authFile || "./data/auth.json";
     authInp.placeholder = "./data/auth.json or ~/.pi/agent/auth.json";
-    authRow.append(authInp);
-    if (studioAuthFile) {
-      authRow.append(
-        button("Use Studio auth", () => {
-          authInp.value = studioAuthFile;
-        }),
-      );
-    }
     authRow.append(
+      authInp,
       button("Use Pi CLI auth", () => {
         authInp.value = "~/.pi/agent/auth.json";
+      }),
+      button("Sign in on host", () => {
+        const provId = $("modDefProvider")?.value;
+        if (provId) run("login-on-host", { providerId: provId });
       }),
     );
     authLbl.append(authRow);
@@ -1818,7 +1701,9 @@ function render() {
     s.history = null;
   }
 
-  const regKey = [index, json(s.registry), online].join(":");
+  const regKey = [index, json(s.registry), json(s.providerAuth), online].join(
+    ":",
+  );
   if (selectedRegistry !== regKey) {
     selectedRegistry = regKey;
     const exts = s.registry?.extensions || [];
@@ -1842,6 +1727,38 @@ function render() {
             return box;
           })
         : [el("small", "No tools registered.")]),
+    );
+    const authEntries = Object.entries(s.providerAuth || {});
+    $("hostAuthList").replaceChildren(
+      ...(authEntries.length
+        ? authEntries.map(([pid, info]) => {
+            const box = el("div", "", "tool-item");
+            const head = el("div", "", "mod-prop-head");
+            head.append(
+              el("strong", pid),
+              el(
+                "span",
+                info.authenticated ? `${info.source} ✓` : "not signed in",
+                "pill" + (info.authenticated ? " online" : ""),
+              ),
+            );
+            box.append(head);
+            if (
+              providerCatalog?.oauthCapableIds?.includes(pid) &&
+              (profile.projectDir || profile.dbPath)
+            ) {
+              const row = el("div", "", "catalog-actions");
+              row.append(
+                button(
+                  info.authenticated ? "Re-login on host" : "Sign in on host",
+                  () => run("login-on-host", { providerId: pid }),
+                ),
+              );
+              box.append(row);
+            }
+            return box;
+          })
+        : [el("small", "Connect to inspect provider auth on this host.")]),
     );
   }
 
@@ -2070,113 +1987,6 @@ $("provBuiltinPick").onchange = () => {
   $("provBaseUrl").value = "";
   $("provModels").value = "";
   $("deleteProviderBtn").hidden = true;
-  updateOAuthBox(id, canOAuth);
-};
-
-$("saveOAuthClientBtn").onclick = async () => {
-  const providerId = $("provId").value.trim().toLowerCase();
-  if (!providerId) return;
-  $("provError").hidden = true;
-  $("provFeedback").hidden = true;
-  try {
-    const res = await pi.send(0, "save-oauth-client", {
-      providerId,
-      clientId: $("oauthClientId").value.trim(),
-      clientSecret: $("oauthClientSecret").value.trim(),
-    });
-    oauthClientStatus = res.oauthClientStatus || oauthClientStatus;
-    $("oauthClientId").value = "";
-    $("oauthClientSecret").value = "";
-    updateOAuthBox(providerId, true);
-    $("provFeedback").textContent = `Saved OAuth client keys for ${providerId}.`;
-    $("provFeedback").hidden = false;
-  } catch (err) {
-    $("provError").textContent = err.message;
-    $("provError").hidden = false;
-  }
-};
-
-$("oauthLoginBtn").onclick = async () => {
-  const providerId = $("provId").value.trim().toLowerCase();
-  if (!providerId) return;
-  $("provError").hidden = true;
-  $("provFeedback").hidden = true;
-  oauthBusyProvider = providerId;
-  activeOAuthEvent = null;
-  activeOAuthPrompt = null;
-  updateOAuthBox(providerId, true);
-  try {
-    const payload = { providerId };
-    if (providerId === "google-ai-ultra") {
-      const cid = $("oauthClientId").value.trim();
-      const csec = $("oauthClientSecret").value.trim();
-      if (cid && csec) {
-        payload.clientId = cid;
-        payload.clientSecret = csec;
-      }
-    }
-    const res = await pi.send(0, "oauth-login", payload);
-    oauthStatus = res.authStatus;
-    oauthClientStatus = res.oauthClientStatus || oauthClientStatus;
-    studioAuthFile = res.authFile || studioAuthFile;
-    if (providerId === "google-ai-ultra") {
-      $("oauthClientId").value = "";
-      $("oauthClientSecret").value = "";
-    }
-    activeOAuthEvent = {
-      providerId,
-      type: "progress",
-      message: `Signed in to ${providerId} via OAuth.`,
-    };
-  } catch (err) {
-    $("provError").textContent = err.message;
-    $("provError").hidden = false;
-  } finally {
-    oauthBusyProvider = null;
-    activeOAuthPrompt = null;
-    const shownId = $("provId").value.trim().toLowerCase();
-    if (shownId) {
-      updateOAuthBox(
-        shownId,
-        Boolean(providerCatalog?.oauthCapableIds?.includes(shownId)),
-      );
-    }
-    renderProvidersDialog();
-    refreshModelsInspectorPreservingDraft();
-  }
-};
-
-$("oauthCancelBtn").onclick = () => pi.send(0, "oauth-cancel");
-
-$("oauthPromptSubmit").onclick = () => {
-  const text = $("oauthPromptInput").value.trim();
-  if (text) {
-    activeOAuthPrompt = null;
-    $("oauthPromptBox").hidden = true;
-    pi.send(0, "oauth-prompt-reply", { text });
-  }
-};
-
-$("oauthLogoutBtn").onclick = async () => {
-  const providerId = $("provId").value.trim().toLowerCase();
-  if (!providerId) return;
-  $("provError").hidden = true;
-  try {
-    const res = await pi.send(0, "oauth-logout", { providerId });
-    oauthStatus = res.authStatus;
-    const shownId = $("provId").value.trim().toLowerCase();
-    if (shownId) {
-      updateOAuthBox(
-        shownId,
-        Boolean(providerCatalog?.oauthCapableIds?.includes(shownId)),
-      );
-    }
-    renderProvidersDialog();
-    refreshModelsInspectorPreservingDraft();
-  } catch (err) {
-    $("provError").textContent = err.message;
-    $("provError").hidden = false;
-  }
 };
 
 function refreshModelsInspectorPreservingDraft() {
@@ -2226,8 +2036,6 @@ $("providerForm").onsubmit = async (e) => {
     const res = await pi.send(0, "save-providers", next);
     globalProviders = res.providers;
     providerCatalog = res.catalog;
-    oauthStatus = res.authStatus || oauthStatus;
-    studioAuthFile = res.authFile || studioAuthFile;
     const saved = globalProviders.find((p) => p.id === entry.id);
     loadProviderForm(saved || null);
     $("provFeedback").textContent = `Saved provider "${entry.label}" (${entry.id}).`;
@@ -2249,8 +2057,6 @@ $("deleteProviderBtn").onclick = async () => {
     const res = await pi.send(0, "save-providers", next);
     globalProviders = res.providers;
     providerCatalog = res.catalog;
-    oauthStatus = res.authStatus || oauthStatus;
-    studioAuthFile = res.authFile || studioAuthFile;
     loadProviderForm(globalProviders[0] || null);
     $("provFeedback").textContent = `Deleted provider "${deletedId}".`;
     $("provFeedback").hidden = false;
@@ -2432,9 +2238,6 @@ const [provRes, initialProfiles] = await Promise.all([
 ]);
 globalProviders = provRes.providers;
 providerCatalog = provRes.catalog;
-oauthStatus = provRes.authStatus || {};
-oauthClientStatus = provRes.oauthClientStatus || {};
-studioAuthFile = provRes.authFile || "";
 profiles = initialProfiles;
 index = profiles.length ? 0 : -1;
 initialized = true;

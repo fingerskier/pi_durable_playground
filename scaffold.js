@@ -577,7 +577,8 @@ const rawAuthFile = config.models?.authFile || "./data/auth.json";
 const authPath = rawAuthFile.startsWith("~/")
   ? join(homedir(), rawAuthFile.slice(2))
   : resolve(rootDir, rawAuthFile);
-const models = createModels({ credentials: new FileCredentialStore(authPath) });
+const credentials = new FileCredentialStore(authPath);
+const models = createModels({ credentials });
 const enabledProviders = new Set(config.models?.providers || ["faux", "openai"]);
 if (enabledProviders.has("faux")) {
   const faux = fauxProvider({ tokensPerSecond: 35 });
@@ -666,6 +667,7 @@ harness.resume();
 const bridgeOptions = {
   registry,
   models: () => models,
+  credentials,
   defaultAgent: {
     model: config.models?.default || { provider: "faux", modelId: "faux-1" },
     maxTurns: 6,

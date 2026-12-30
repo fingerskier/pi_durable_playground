@@ -123,6 +123,9 @@
         <div id="registryList" class="chip-list"></div>
         <div id="registryTools" class="tool-list"></div>
         <hr />
+        <header>HOST PROVIDER AUTH</header>
+        <div id="hostAuthList" class="tool-list"></div>
+        <hr />
         <header>CONVERSATION AGENT</header>
         <label>Model<select id="model"></select></label>
         <div class="row two-col">
@@ -351,10 +354,9 @@
         <button type="button" id="closeProviders">Close</button>
       </div>
       <small
-        >Providers configured here appear in every project's Models &amp;
-        Providers inspector, with offline model ID autocomplete from
-        @earendil-works/pi-ai plus your custom models. API keys stay in your
-        host environment variables.</small
+        >Global provider &amp; favorite-model catalog for autocomplete and
+        project configuration. Runtime credentials (OAuth tokens &amp; API keys)
+        live on each agent's own host machine.</small
       >
       <div class="providers-layout">
         <div class="providers-list-col">
@@ -405,57 +407,6 @@
               id="provBaseUrl"
               placeholder="http://127.0.0.1:11434/v1"
           /></label>
-          <div id="oauthBox" class="oauth-box" hidden>
-            <div class="mod-prop-head">
-              <strong id="oauthStatusTitle">OAuth / Subscription</strong>
-              <span id="oauthStatusPill" class="pill">Not signed in</span>
-            </div>
-            <small id="oauthStoreNote"></small>
-            <div id="oauthClientFields" hidden>
-              <div class="row two-col">
-                <label
-                  >GOOGLE_AI_ULTRA_CLIENT_ID<input
-                    id="oauthClientId"
-                    autocomplete="off"
-                    placeholder="xxxx.apps.googleusercontent.com"
-                /></label>
-                <label
-                  >GOOGLE_AI_ULTRA_CLIENT_SECRET<input
-                    id="oauthClientSecret"
-                    type="password"
-                    autocomplete="off"
-                    placeholder="GOCSPX-…"
-                /></label>
-              </div>
-              <div class="row">
-                <small id="oauthClientHint"></small>
-                <button type="button" id="saveOAuthClientBtn">
-                  Save client keys
-                </button>
-              </div>
-            </div>
-            <div class="row">
-              <button type="button" id="oauthLoginBtn" class="accent">
-                Sign in with OAuth
-              </button>
-              <button type="button" id="oauthCancelBtn" hidden>Cancel</button>
-              <button type="button" id="oauthLogoutBtn" hidden>Sign out</button>
-            </div>
-            <small id="oauthLiveMsg" hidden></small>
-            <div id="oauthPromptBox" hidden>
-              <small id="oauthPromptMsg"></small>
-              <div id="oauthSelectOptions" class="row" hidden></div>
-              <div id="oauthTextRow" class="path-row" hidden>
-                <input
-                  id="oauthPromptInput"
-                  placeholder="Paste redirect URL or authorization code…"
-                />
-                <button type="button" id="oauthPromptSubmit" class="accent">
-                  Submit
-                </button>
-              </div>
-            </div>
-          </div>
           <label
             >Custom / favorite model IDs (one per line or comma-separated)<textarea
               id="provModels"

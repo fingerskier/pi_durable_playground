@@ -24,6 +24,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { obj } from "@earendil-works/pi-schema";
+import { FileCredentialStore } from "./auth-store.js";
 import { createController, serveSocket } from "./bridge.js";
 
 async function makeHarness(storage = new MemoryStorage(), readOnly = false) {
@@ -117,9 +118,20 @@ test("createController handles registry introspection, configure, fork, history,
   const { harness, models, registry } = await makeHarness();
   t.after(() => harness.close(ctx));
 
+  const dir = mkdtempSync(join(tmpdir(), "ctrl-auth-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const credentials = new FileCredentialStore(join(dir, "auth.json"));
+  await credentials.modify("openai-codex", async () => ({
+    type: "oauth",
+    access: "secret-access",
+    refresh: "secret-refresh",
+    expires: 1900000000000,
+  }));
+
   const controller = createController(harness, {
     registry,
     models,
+    credentials,
     defaultAgent: { model: { provider: "faux", modelId: "faux-1" }, maxTurns: 6 },
   });
   const state = {};
@@ -128,6 +140,11 @@ test("createController handles registry introspection, configure, fork, history,
 
   assert.equal(state.registry.extensions[0].name, "demo");
   assert.equal(state.registry.tools[0].name, "noop");
+  assert.equal(state.providerAuth.faux.authenticated, true);
+  assert.equal(state.providerAuth.faux.source, "offline");
+  assert.equal(state.providerAuth["openai-codex"].authenticated, true);
+  assert.equal(state.providerAuth["openai-codex"].source, "oauth");
+  assert.equal("access" in state.providerAuth["openai-codex"], false);
 
   await client.command({
     op: "configure",
