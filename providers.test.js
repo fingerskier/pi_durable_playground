@@ -12,15 +12,27 @@ import {
 } from "./providers.js";
 import { normalizeAgentConfig } from "./scaffold.js";
 
-test("getBuiltinCatalog exposes Pi AI built-in providers and model catalogs", () => {
+test("getBuiltinCatalog exposes Pi AI built-in & OAuth providers and model catalogs", () => {
   const catalog = getBuiltinCatalog();
   assert.ok(catalog.builtinIds.includes("faux"));
   assert.ok(catalog.builtinIds.includes("openai"));
+  assert.ok(catalog.builtinIds.includes("openai-codex"));
   assert.ok(catalog.builtinIds.includes("anthropic"));
   assert.ok(catalog.builtinIds.includes("google"));
+  assert.ok(catalog.builtinIds.includes("google-ai-ultra"));
+  assert.ok(catalog.builtinIds.includes("openrouter"));
   assert.ok(catalog.modelsByProvider.openai.length > 0);
+  assert.ok(catalog.modelsByProvider["openai-codex"].length > 0);
   assert.ok(catalog.modelsByProvider.anthropic.length > 0);
+  assert.ok(catalog.modelsByProvider["google-ai-ultra"].length > 0);
+  assert.ok(catalog.modelsByProvider.openrouter.length > 0);
   assert.equal(catalog.modelsByProvider.faux[0].id, "faux-1");
+
+  for (const id of ["anthropic", "openai-codex", "google-ai-ultra", "openrouter"]) {
+    const def = DEFAULT_PROVIDERS.find((p) => p.id === id);
+    assert.ok(def, `Missing default OAuth provider ${id}`);
+    assert.equal(normalizeProvider(def).oauthSupported, true);
+  }
 });
 
 test("providers CRUD persistence, validation, and symlink protection", (t) => {

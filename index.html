@@ -387,15 +387,51 @@
           </div>
           <div class="row two-col">
             <label
-              >API key env var (hint)<input
+              >Auth mode<select id="provAuthMode">
+                <option value="both">API key or OAuth</option>
+                <option value="oauth">OAuth / Subscription</option>
+                <option value="api_key">API key only</option>
+                <option value="none">None (offline)</option>
+              </select></label
+            >
+            <label
+              >API key / OAuth client env hint<input
                 id="provEnv"
                 placeholder="ANTHROPIC_API_KEY"
             /></label>
-            <label
-              >Base URL · optional<input
-                id="provBaseUrl"
-                placeholder="http://127.0.0.1:11434/v1"
-            /></label>
+          </div>
+          <label
+            >Base URL · optional<input
+              id="provBaseUrl"
+              placeholder="http://127.0.0.1:11434/v1"
+          /></label>
+          <div id="oauthBox" class="oauth-box" hidden>
+            <div class="mod-prop-head">
+              <strong id="oauthStatusTitle">OAuth / Subscription</strong>
+              <span id="oauthStatusPill" class="pill">Not signed in</span>
+            </div>
+            <small id="oauthStoreNote"></small>
+            <div class="row">
+              <button type="button" id="oauthLoginBtn" class="accent">
+                Sign in with OAuth
+              </button>
+              <button type="button" id="oauthCancelBtn" hidden>Cancel</button>
+              <button type="button" id="oauthLogoutBtn" hidden>Sign out</button>
+            </div>
+            <small id="oauthLiveMsg" hidden></small>
+            <div id="oauthPromptBox" hidden>
+              <small id="oauthPromptMsg"></small>
+              <div id="oauthSelectOptions" class="row" hidden></div>
+              <div id="oauthTextRow" class="path-row" hidden>
+                <input
+                  id="oauthPromptInput"
+                  placeholder="Paste redirect URL or authorization code…"
+                />
+                <button type="button" id="oauthPromptSubmit" class="accent">
+                  Submit
+                </button>
+              </div>
+            </div>
           </div>
           <label
             >Custom / favorite model IDs (one per line or comma-separated)<textarea

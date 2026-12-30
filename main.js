@@ -1,4 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { createModels } from "@earendil-works/pi-ai";
+import {
+  builtinProviders,
+  googleAiUltraProvider,
+} from "@earendil-works/pi-ai/providers/all";
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -10,6 +15,7 @@ import {
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { FileCredentialStore } from "./auth-store.js";
 import {
   getBuiltinCatalog,
   loadProviders,
@@ -165,8 +171,12 @@ async function launch() {
   await app.whenReady();
   const file = join(app.getPath("userData"), "instances.json");
   const providersFile = join(app.getPath("userData"), "providers.json");
+  const authStore = new FileCredentialStore(
+    join(app.getPath("userData"), "auth.json"),
+  );
   const profiles = loadProfiles(file);
   let providers = loadProviders(providersFile);
+  let activeOAuth = null;
   const live = new Map();
   const win = new BrowserWindow({
     width: 1420,
@@ -448,14 +458,154 @@ async function launch() {
     )
       throw Error("Invalid sender");
 
+    async function safeAuthStatus() {
+      try {
+        return { authStatus: await authStore.statusSummary(), authError: "" };
+      } catch (e) {
+        return { authStatus: {}, authError: e.message || String(e) };
+      }
+    }
+
     if (op === "providers-state") {
-      return { providers, catalog: getBuiltinCatalog() };
+      return {
+        providers,
+        catalog: getBuiltinCatalog(),
+        ...(await safeAuthStatus()),
+        authFile: authStore.filePath,
+      };
     }
 
     if (op === "save-providers") {
       const saved = saveProviders(providersFile, value);
       providers = saved;
-      return { providers, catalog: getBuiltinCatalog() };
+      return {
+        providers,
+        catalog: getBuiltinCatalog(),
+        ...(await safeAuthStatus()),
+        authFile: authStore.filePath,
+      };
+    }
+
+    if (op === "oauth-prompt-reply") {
+      if (activeOAuth?.resolvePrompt) {
+        const fn = activeOAuth.resolvePrompt;
+        activeOAuth.resolvePrompt = null;
+        activeOAuth.rejectPrompt = null;
+        fn(String(value?.text || "").trim());
+      }
+      return { ok: true };
+    }
+
+    if (op === "oauth-cancel") {
+      if (activeOAuth) {
+        activeOAuth.controller.abort();
+        if (activeOAuth.rejectPrompt) {
+          activeOAuth.rejectPrompt(Error("OAuth sign-in cancelled"));
+        }
+      }
+      return { ok: true };
+    }
+
+    if (op === "oauth-logout") {
+      const providerId = String(value?.providerId || "").trim().toLowerCase();
+      if (!providerId) throw Error("Missing providerId");
+      await authStore.delete(providerId);
+      return {
+        authStatus: await authStore.statusSummary(),
+        authFile: authStore.filePath,
+      };
+    }
+
+    if (op === "oauth-login") {
+      const providerId = String(value?.providerId || "").trim().toLowerCase();
+      if (!providerId) throw Error("Missing providerId");
+      if (activeOAuth) {
+        throw Error("Another OAuth sign-in is already in progress.");
+      }
+      const models = createModels({ credentials: authStore });
+      for (const p of builtinProviders()) models.setProvider(p);
+      if (providerId === "google-ai-ultra") {
+        const clientId = process.env.GOOGLE_AI_ULTRA_CLIENT_ID || "";
+        const clientSecret = process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET || "";
+        if (!clientId || !clientSecret) {
+          throw Error(
+            "Set GOOGLE_AI_ULTRA_CLIENT_ID and GOOGLE_AI_ULTRA_CLIENT_SECRET in your environment before signing into Google AI Ultra (Antigravity).",
+          );
+        }
+        models.setProvider(googleAiUltraProvider({ clientId, clientSecret }));
+      }
+      const controller = new AbortController();
+      activeOAuth = { controller, resolvePrompt: null, rejectPrompt: null };
+      try {
+        await models.login(providerId, "oauth", {
+          signal: controller.signal,
+          notify(ev) {
+            if (ev.type === "auth_url") {
+              if (/^https:\/\//i.test(ev.url)) {
+                shell.openExternal(ev.url).catch(() => {});
+              }
+              publish(-1, {
+                oauthEvent: {
+                  providerId,
+                  type: "auth_url",
+                  url: ev.url,
+                  instructions: ev.instructions || "",
+                },
+              });
+            } else if (ev.type === "device_code") {
+              const uri = ev.verificationUriComplete || ev.verificationUri;
+              if (/^https:\/\//i.test(uri)) {
+                shell.openExternal(uri).catch(() => {});
+              }
+              publish(-1, {
+                oauthEvent: {
+                  providerId,
+                  type: "device_code",
+                  userCode: ev.userCode,
+                  url: uri,
+                },
+              });
+            } else if (ev.type === "progress" || ev.type === "info") {
+              publish(-1, {
+                oauthEvent: {
+                  providerId,
+                  type: "progress",
+                  message: ev.message,
+                },
+              });
+            }
+          },
+          prompt(p) {
+            return new Promise((resolve, reject) => {
+              if (controller.signal.aborted) {
+                return reject(Error("OAuth sign-in cancelled"));
+              }
+              activeOAuth.resolvePrompt = resolve;
+              activeOAuth.rejectPrompt = reject;
+              publish(-1, {
+                oauthPrompt: {
+                  providerId,
+                  type: p.type || "text",
+                  message:
+                    p.message ||
+                    "Paste the authorization code or redirect URL:",
+                  placeholder: p.placeholder || "",
+                  options: Array.isArray(p.options) ? p.options : null,
+                  default: p.default || "",
+                },
+              });
+            });
+          },
+        });
+        publish(-1, { oauthEvent: null, oauthPrompt: null });
+        return {
+          authStatus: await authStore.statusSummary(),
+          authFile: authStore.filePath,
+        };
+      } finally {
+        activeOAuth = null;
+        publish(-1, { oauthPrompt: null });
+      }
     }
 
     if (op === "profiles") {

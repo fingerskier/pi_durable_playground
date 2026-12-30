@@ -76,7 +76,17 @@ const GUIDELINES = [
 
 let profiles = [],
   globalProviders = [],
-  providerCatalog = { builtinIds: ["faux"], envHints: {}, modelsByProvider: {} },
+  providerCatalog = {
+    builtinIds: ["faux"],
+    oauthCapableIds: [],
+    envHints: {},
+    modelsByProvider: {},
+  },
+  oauthStatus = {},
+  studioAuthFile = "",
+  oauthBusyProvider = null,
+  activeOAuthEvent = null,
+  activeOAuthPrompt = null,
   editingProviderId = null,
   index = -1,
   initialized = false,
@@ -207,11 +217,20 @@ function renderProvidersDialog() {
       b.type = "button";
       b.onclick = () => loadProviderForm(p);
       const count = modelsForProvider(p.id).length;
+      const signedIn = Boolean(oauthStatus?.[p.id]?.loggedIn);
       b.append(
         el("strong", p.label),
         el(
           "small",
-          [p.id, p.envVar || (p.builtin ? "built-in" : "custom"), `${count} models`]
+          [
+            p.id,
+            signedIn
+              ? "OAuth ✓"
+              : p.oauthSupported
+                ? "OAuth"
+                : p.envVar || (p.builtin ? "built-in" : "custom"),
+            `${count} models`,
+          ]
             .filter(Boolean)
             .join(" · "),
         ),
@@ -221,8 +240,91 @@ function renderProvidersDialog() {
   );
 }
 
+function renderOAuthInteractive(providerId) {
+  const ev =
+    activeOAuthEvent && activeOAuthEvent.providerId === providerId
+      ? activeOAuthEvent
+      : null;
+  if (!ev) {
+    $("oauthLiveMsg").hidden = true;
+  } else if (ev.type === "auth_url") {
+    $("oauthLiveMsg").textContent =
+      "Browser opened for sign-in: " +
+      ev.url +
+      (ev.instructions ? " · " + ev.instructions : "");
+    $("oauthLiveMsg").hidden = false;
+  } else if (ev.type === "device_code") {
+    $("oauthLiveMsg").textContent = `Enter code ${ev.userCode} at ${ev.url}`;
+    $("oauthLiveMsg").hidden = false;
+  } else if (ev.message) {
+    $("oauthLiveMsg").textContent = ev.message;
+    $("oauthLiveMsg").hidden = false;
+  }
+
+  const pr =
+    activeOAuthPrompt && activeOAuthPrompt.providerId === providerId
+      ? activeOAuthPrompt
+      : null;
+  $("oauthPromptBox").hidden = !pr;
+  if (!pr) return;
+  $("oauthPromptMsg").textContent = pr.message || "";
+  if (pr.type === "select" && Array.isArray(pr.options) && pr.options.length) {
+    $("oauthTextRow").hidden = true;
+    $("oauthSelectOptions").hidden = false;
+    $("oauthSelectOptions").replaceChildren(
+      ...pr.options.map((opt) =>
+        button(
+          opt.label || opt.id,
+          () => {
+            activeOAuthPrompt = null;
+            $("oauthPromptBox").hidden = true;
+            pi.send(0, "oauth-prompt-reply", { text: opt.id });
+          },
+          false,
+          opt.id === pr.default ? "accent" : "",
+        ),
+      ),
+    );
+  } else {
+    $("oauthSelectOptions").hidden = true;
+    $("oauthTextRow").hidden = false;
+    $("oauthPromptInput").value = "";
+    $("oauthPromptInput").placeholder = pr.placeholder || pr.message || "";
+    $("oauthPromptInput").focus();
+  }
+}
+
+function updateOAuthBox(providerId, oauthSupported) {
+  const box = $("oauthBox");
+  const show = Boolean(providerId && oauthSupported);
+  box.hidden = !show;
+  if (!show) return;
+  const info = oauthStatus?.[providerId];
+  const signedIn = Boolean(info?.loggedIn);
+  const busy = oauthBusyProvider === providerId;
+  $("oauthStatusTitle").textContent = `OAuth · ${providerId}`;
+  $("oauthStatusPill").textContent = busy
+    ? "Signing in…"
+    : signedIn
+      ? "Signed in"
+      : "Not signed in";
+  $("oauthStatusPill").className =
+    "pill" + (signedIn ? " online" : busy ? " warn" : "");
+  $("oauthStoreNote").textContent = studioAuthFile
+    ? `Credentials stored in ${studioAuthFile} (0600)`
+    : "";
+  $("oauthLoginBtn").disabled = Boolean(oauthBusyProvider);
+  $("oauthLoginBtn").textContent = signedIn
+    ? "Re-authenticate (OAuth)"
+    : "Sign in with OAuth";
+  $("oauthCancelBtn").hidden = !busy;
+  $("oauthLogoutBtn").hidden = !signedIn || busy;
+  renderOAuthInteractive(providerId);
+}
+
 function loadProviderForm(p) {
   $("provError").hidden = true;
+  $("oauthLiveMsg").hidden = true;
   if (!p) {
     editingProviderId = null;
     $("providerFormTitle").textContent = "Add provider";
@@ -230,10 +332,12 @@ function loadProviderForm(p) {
     $("provId").value = "";
     $("provId").readOnly = false;
     $("provLabel").value = "";
+    $("provAuthMode").value = "api_key";
     $("provEnv").value = "";
     $("provBaseUrl").value = "";
     $("provModels").value = "";
     $("deleteProviderBtn").hidden = true;
+    updateOAuthBox("", false);
   } else {
     editingProviderId = p.id;
     $("providerFormTitle").textContent = `Edit provider · ${p.id}`;
@@ -243,10 +347,18 @@ function loadProviderForm(p) {
     $("provId").value = p.id;
     $("provId").readOnly = true;
     $("provLabel").value = p.label;
+    $("provAuthMode").value = p.authMode || "api_key";
     $("provEnv").value = p.envVar || "";
     $("provBaseUrl").value = p.baseUrl || "";
     $("provModels").value = (p.models || []).join("\n");
     $("deleteProviderBtn").hidden = p.id === "faux";
+    updateOAuthBox(
+      p.id,
+      Boolean(
+        p.oauthSupported ||
+          providerCatalog?.oauthCapableIds?.includes(p.id),
+      ),
+    );
   }
   renderProvidersDialog();
 }
@@ -327,6 +439,13 @@ function actionVerb(mode, online) {
 }
 
 pi.listen((i, data) => {
+  if (i === -1) {
+    if ("oauthEvent" in data) activeOAuthEvent = data.oauthEvent;
+    if ("oauthPrompt" in data) activeOAuthPrompt = data.oauthPrompt;
+    const currentId = $("provId")?.value?.trim().toLowerCase();
+    if (currentId) renderOAuthInteractive(currentId);
+    return;
+  }
   const s = (states[i] ??= {});
   if (data.status === "Starting") {
     states[i] = { ...data };
@@ -837,6 +956,7 @@ function renderModuleGraph(force = false) {
     projectMeta?.usesAgentConfig || false,
     projectMeta?.agentConfigError || "",
     json(globalProviders),
+    json(oauthStatus),
     json(projectMeta?.agentConfig),
     json(projectMeta?.modules),
   ].join(":");
@@ -1295,6 +1415,8 @@ function renderModuleInspector(cfg, modules) {
                 provider: defProv || checked[0],
                 modelId: $("modDefModelId").value.trim() || "faux-1",
               },
+              authFile:
+                $("modAuthFile")?.value.trim() || "./data/auth.json",
             };
           }, "Saved model settings to agent.config.json."),
         false,
@@ -1310,11 +1432,15 @@ function renderModuleInspector(cfg, modules) {
       cb.type = "checkbox";
       cb.dataset.providerId = p.id;
       cb.checked = cfg.models.providers.includes(p.id);
-      const txt = p.builtin
-        ? p.envVar
-          ? `${p.label} (${p.envVar})`
-          : p.label
-        : `${p.label} (custom)`;
+      const signedIn = Boolean(oauthStatus?.[p.id]?.loggedIn);
+      const tag = signedIn
+        ? "OAuth ✓"
+        : p.oauthSupported
+          ? "OAuth"
+          : p.builtin
+            ? p.envVar || ""
+            : "custom";
+      const txt = tag ? `${p.label} (${tag})` : p.label;
       lbl.append(cb, document.createTextNode(txt));
       checks.append(lbl);
     }
@@ -1363,9 +1489,31 @@ function renderModuleInspector(cfg, modules) {
       ac.refresh();
     };
 
+    const authLbl = el("label", "OAuth credentials file (models.authFile)");
+    const authRow = el("div", "", "path-row");
+    const authInp = el("input", "");
+    authInp.id = "modAuthFile";
+    authInp.value = cfg.models.authFile || "./data/auth.json";
+    authInp.placeholder = "./data/auth.json or ~/.pi/agent/auth.json";
+    authRow.append(authInp);
+    if (studioAuthFile) {
+      authRow.append(
+        button("Use Studio auth", () => {
+          authInp.value = studioAuthFile;
+        }),
+      );
+    }
+    authRow.append(
+      button("Use Pi CLI auth", () => {
+        authInp.value = "~/.pi/agent/auth.json";
+      }),
+    );
+    authLbl.append(authRow);
+
     grid.append(defPLbl, defMLbl);
-    if (customNote) inspector.append(head, checks, grid, customNote, note);
-    else inspector.append(head, checks, grid, note);
+    if (customNote)
+      inspector.append(head, checks, grid, authLbl, customNote, note);
+    else inspector.append(head, checks, grid, authLbl, note);
     return;
   }
 
@@ -1895,14 +2043,92 @@ $("provBuiltinPick").onchange = () => {
   const existing = globalProviders.find((p) => p.id === id);
   if (existing) return loadProviderForm(existing);
   editingProviderId = null;
+  const canOAuth = Boolean(providerCatalog?.oauthCapableIds?.includes(id));
   $("providerFormTitle").textContent = "Add built-in provider";
   $("provId").value = id;
   $("provId").readOnly = false;
   $("provLabel").value = id.charAt(0).toUpperCase() + id.slice(1);
+  $("provAuthMode").value =
+    id === "faux"
+      ? "none"
+      : id === "openai-codex" || id === "google-ai-ultra"
+        ? "oauth"
+        : canOAuth
+          ? "both"
+          : "api_key";
   $("provEnv").value = providerCatalog?.envHints?.[id] || "";
   $("provBaseUrl").value = "";
   $("provModels").value = "";
   $("deleteProviderBtn").hidden = true;
+  updateOAuthBox(id, canOAuth);
+};
+
+$("oauthLoginBtn").onclick = async () => {
+  const providerId = $("provId").value.trim().toLowerCase();
+  if (!providerId) return;
+  $("provError").hidden = true;
+  oauthBusyProvider = providerId;
+  activeOAuthEvent = null;
+  activeOAuthPrompt = null;
+  updateOAuthBox(providerId, true);
+  try {
+    const res = await pi.send(0, "oauth-login", { providerId });
+    oauthStatus = res.authStatus;
+    studioAuthFile = res.authFile || studioAuthFile;
+    activeOAuthEvent = {
+      providerId,
+      type: "progress",
+      message: `Signed in to ${providerId} via OAuth.`,
+    };
+  } catch (err) {
+    $("provError").textContent = err.message;
+    $("provError").hidden = false;
+  } finally {
+    oauthBusyProvider = null;
+    activeOAuthPrompt = null;
+    const shownId = $("provId").value.trim().toLowerCase();
+    if (shownId) {
+      updateOAuthBox(
+        shownId,
+        Boolean(providerCatalog?.oauthCapableIds?.includes(shownId)),
+      );
+    }
+    renderProvidersDialog();
+    refreshModelsInspectorPreservingDraft();
+  }
+};
+
+$("oauthCancelBtn").onclick = () => pi.send(0, "oauth-cancel");
+
+$("oauthPromptSubmit").onclick = () => {
+  const text = $("oauthPromptInput").value.trim();
+  if (text) {
+    activeOAuthPrompt = null;
+    $("oauthPromptBox").hidden = true;
+    pi.send(0, "oauth-prompt-reply", { text });
+  }
+};
+
+$("oauthLogoutBtn").onclick = async () => {
+  const providerId = $("provId").value.trim().toLowerCase();
+  if (!providerId) return;
+  $("provError").hidden = true;
+  try {
+    const res = await pi.send(0, "oauth-logout", { providerId });
+    oauthStatus = res.authStatus;
+    const shownId = $("provId").value.trim().toLowerCase();
+    if (shownId) {
+      updateOAuthBox(
+        shownId,
+        Boolean(providerCatalog?.oauthCapableIds?.includes(shownId)),
+      );
+    }
+    renderProvidersDialog();
+    refreshModelsInspectorPreservingDraft();
+  } catch (err) {
+    $("provError").textContent = err.message;
+    $("provError").hidden = false;
+  }
 };
 
 function refreshModelsInspectorPreservingDraft() {
@@ -1939,6 +2165,7 @@ $("providerForm").onsubmit = async (e) => {
   const entry = {
     id: $("provId").value.trim().toLowerCase(),
     label: $("provLabel").value.trim(),
+    authMode: $("provAuthMode").value,
     envVar: $("provEnv").value.trim(),
     baseUrl: $("provBaseUrl").value.trim(),
     models: $("provModels").value,
@@ -1950,6 +2177,8 @@ $("providerForm").onsubmit = async (e) => {
     const res = await pi.send(0, "save-providers", next);
     globalProviders = res.providers;
     providerCatalog = res.catalog;
+    oauthStatus = res.authStatus || oauthStatus;
+    studioAuthFile = res.authFile || studioAuthFile;
     const saved = globalProviders.find((p) => p.id === entry.id);
     loadProviderForm(saved || null);
     refreshModelsInspectorPreservingDraft();
@@ -1967,6 +2196,8 @@ $("deleteProviderBtn").onclick = async () => {
     const res = await pi.send(0, "save-providers", next);
     globalProviders = res.providers;
     providerCatalog = res.catalog;
+    oauthStatus = res.authStatus || oauthStatus;
+    studioAuthFile = res.authFile || studioAuthFile;
     loadProviderForm(globalProviders[0] || null);
     refreshModelsInspectorPreservingDraft();
   } catch (err) {
@@ -2146,6 +2377,8 @@ const [provRes, initialProfiles] = await Promise.all([
 ]);
 globalProviders = provRes.providers;
 providerCatalog = provRes.catalog;
+oauthStatus = provRes.authStatus || {};
+studioAuthFile = provRes.authFile || "";
 profiles = initialProfiles;
 index = profiles.length ? 0 : -1;
 initialized = true;

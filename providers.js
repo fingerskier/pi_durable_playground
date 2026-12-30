@@ -25,10 +25,26 @@ const RESERVED_IDS = new Set([
   "valueof",
 ]);
 
+const OAUTH_CAPABLE = new Set([
+  "anthropic",
+  "openai-codex",
+  "google-ai-ultra",
+  "openrouter",
+  "github-copilot",
+  "kimi-coding",
+  "xai",
+  "meta",
+  "radius",
+]);
+
+const VALID_AUTH_MODES = new Set(["api_key", "oauth", "both", "none"]);
+
 const BUILTIN_ENV_HINTS = {
   openai: "OPENAI_API_KEY",
+  "openai-codex": "OAuth (ChatGPT / Codex)",
   anthropic: "ANTHROPIC_API_KEY",
   google: "GEMINI_API_KEY",
+  "google-ai-ultra": "GOOGLE_AI_ULTRA_CLIENT_ID + GOOGLE_AI_ULTRA_CLIENT_SECRET",
   openrouter: "OPENROUTER_API_KEY",
   xai: "XAI_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
@@ -44,39 +60,62 @@ export const DEFAULT_PROVIDERS = [
     id: "faux",
     label: "Offline Echo (faux)",
     builtin: true,
+    authMode: "none",
     envVar: "",
     baseUrl: "",
     models: ["faux-1"],
   },
   {
-    id: "openai",
-    label: "OpenAI",
-    builtin: true,
-    envVar: "OPENAI_API_KEY",
-    baseUrl: "",
-    models: [],
-  },
-  {
     id: "anthropic",
-    label: "Anthropic",
+    label: "Anthropic (Claude Pro/Max)",
     builtin: true,
+    authMode: "both",
     envVar: "ANTHROPIC_API_KEY",
     baseUrl: "",
     models: [],
   },
   {
-    id: "google",
-    label: "Google Gemini",
+    id: "openai-codex",
+    label: "OpenAI Codex (ChatGPT OAuth)",
     builtin: true,
-    envVar: "GEMINI_API_KEY",
+    authMode: "oauth",
+    envVar: "",
+    baseUrl: "",
+    models: [],
+  },
+  {
+    id: "google-ai-ultra",
+    label: "Google AI Ultra (Antigravity)",
+    builtin: true,
+    authMode: "oauth",
+    envVar: "GOOGLE_AI_ULTRA_CLIENT_ID",
     baseUrl: "",
     models: [],
   },
   {
     id: "openrouter",
-    label: "OpenRouter",
+    label: "OpenRouter (OAuth / API Key)",
     builtin: true,
+    authMode: "both",
     envVar: "OPENROUTER_API_KEY",
+    baseUrl: "",
+    models: [],
+  },
+  {
+    id: "openai",
+    label: "OpenAI (API Key)",
+    builtin: true,
+    authMode: "api_key",
+    envVar: "OPENAI_API_KEY",
+    baseUrl: "",
+    models: [],
+  },
+  {
+    id: "google",
+    label: "Google Gemini (API Key)",
+    builtin: true,
+    authMode: "api_key",
+    envVar: "GEMINI_API_KEY",
     baseUrl: "",
     models: [],
   },
@@ -84,6 +123,7 @@ export const DEFAULT_PROVIDERS = [
     id: "xai",
     label: "xAI (Grok)",
     builtin: true,
+    authMode: "both",
     envVar: "XAI_API_KEY",
     baseUrl: "",
     models: [],
@@ -97,7 +137,7 @@ let cachedCatalog = null;
  */
 export function getBuiltinCatalog() {
   if (cachedCatalog) return cachedCatalog;
-  const builtinIds = builtinProviders().map((p) => p.id);
+  const builtinIds = [...new Set([...builtinProviders().map((p) => p.id), "google-ai-ultra"])].sort();
   const modelsByProvider = {
     faux: [{ id: "faux-1", name: "Offline Echo" }],
   };
@@ -113,6 +153,7 @@ export function getBuiltinCatalog() {
   }
   cachedCatalog = {
     builtinIds: ["faux", ...builtinIds],
+    oauthCapableIds: [...OAUTH_CAPABLE],
     envHints: BUILTIN_ENV_HINTS,
     modelsByProvider,
   };
@@ -130,6 +171,18 @@ export function normalizeProvider(raw) {
   }
   const catalog = getBuiltinCatalog();
   const builtin = catalog.builtinIds.includes(id);
+  const oauthSupported = OAUTH_CAPABLE.has(id);
+  const defaultAuthMode =
+    id === "faux"
+      ? "none"
+      : id === "openai-codex" || id === "google-ai-ultra"
+        ? "oauth"
+        : oauthSupported
+          ? "both"
+          : "api_key";
+  const authMode = VALID_AUTH_MODES.has(raw?.authMode)
+    ? raw.authMode
+    : defaultAuthMode;
   const label = String(raw?.label || id).trim() || id;
   const defaultHint = Object.hasOwn(BUILTIN_ENV_HINTS, id)
     ? BUILTIN_ENV_HINTS[id]
@@ -146,7 +199,16 @@ export function normalizeProvider(raw) {
   const models = [
     ...new Set(rawModels.map((m) => String(m || "").trim()).filter(Boolean)),
   ];
-  return { id, label, builtin, envVar, baseUrl, models };
+  return {
+    id,
+    label,
+    builtin,
+    oauthSupported,
+    authMode,
+    envVar,
+    baseUrl,
+    models,
+  };
 }
 
 export function normalizeProviderList(list) {

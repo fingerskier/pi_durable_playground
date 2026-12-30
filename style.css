@@ -663,6 +663,19 @@ textarea {
 .provider-checks .inline-check {
   margin: 0;
 }
+.oauth-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #1a222a;
+  border: 1px solid #2e3d4c;
+  margin: 8px 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.oauth-box .row {
+  justify-content: flex-start;
+}
 hr {
   border: 0;
   border-top: 1px solid #343942;

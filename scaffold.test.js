@@ -45,7 +45,7 @@ test("scaffoldProject creates agent.config.json + auto-loaded extensions and ins
   );
 
   // Generated JS files pass Node syntax check.
-  for (const rel of ["index.js", "bridge.js", "extensions/lab.js"]) {
+  for (const rel of ["index.js", "auth-store.js", "bridge.js", "login.js", "extensions/lab.js"]) {
     const chk = spawnSync(process.execPath, ["--check", join(target, rel)], {
       encoding: "utf8",
     });

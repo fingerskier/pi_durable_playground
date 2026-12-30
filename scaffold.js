@@ -30,6 +30,7 @@ export const DEFAULT_AGENT_CONFIG = {
   models: {
     default: { provider: "faux", modelId: "faux-1" },
     providers: ["faux", "openai"],
+    authFile: "./data/auth.json",
   },
   settings: {
     toolExecution: "parallel",
@@ -95,6 +96,10 @@ export function normalizeAgentConfig(raw) {
         ? "faux-1"
         : "gpt-4o-mini";
 
+  const authFile =
+    typeof src.models?.authFile === "string" && src.models.authFile.trim()
+      ? src.models.authFile.trim()
+      : "./data/auth.json";
   const s = src.settings && typeof src.settings === "object" ? src.settings : {};
   const rawRestartLimit = Number(s.restartLimit);
   const settings = {
@@ -147,6 +152,7 @@ export function normalizeAgentConfig(raw) {
     models: {
       default: { provider: defaultProvider, modelId: defaultModelId },
       providers,
+      authFile,
     },
     settings,
     prompt,
@@ -306,9 +312,12 @@ export function scaffoldProject(targetDir, options = {}) {
       .replace(/^-+|-+$/g, "") || "pi-durable-instance";
 
   const plannedFiles = [
+    join(dir, ".gitignore"),
     join(dir, "package.json"),
     join(dir, "agent.config.json"),
+    join(dir, "auth-store.js"),
     join(dir, "bridge.js"),
+    join(dir, "login.js"),
     join(dir, "extensions", "lab.js"),
     join(dir, "index.js"),
     join(dir, "README.md"),
@@ -327,6 +336,11 @@ export function scaffoldProject(targetDir, options = {}) {
   mkdirSync(join(dir, "extensions"), { recursive: true });
   mkdirSync(join(dir, "data"), { recursive: true });
 
+  writeFileSync(
+    join(dir, ".gitignore"),
+    "node_modules/\ndata/\n*.sqlite*\n*.sock\n*.lock\n",
+  );
+
   const pkgPath = join(dir, "package.json");
   const playgroundPkg = JSON.parse(
     readFileSync(join(import.meta.dirname, "package.json"), "utf8"),
@@ -339,6 +353,7 @@ export function scaffoldProject(targetDir, options = {}) {
     scripts: {
       start: "node index.js",
       stdio: "node index.js --stdio",
+      login: "node login.js",
     },
     dependencies: {
       "@earendil-works/chord": playgroundPkg.dependencies["@earendil-works/chord"],
@@ -358,8 +373,98 @@ export function scaffoldProject(targetDir, options = {}) {
   );
 
   copyFileSync(
+    join(import.meta.dirname, "auth-store.js"),
+    join(dir, "auth-store.js"),
+  );
+
+  copyFileSync(
     join(import.meta.dirname, "bridge.js"),
     join(dir, "bridge.js"),
+  );
+
+  writeFileSync(
+    join(dir, "login.js"),
+    `import { createModels } from "@earendil-works/pi-ai";
+import {
+  builtinProviders,
+  googleAiUltraProvider,
+} from "@earendil-works/pi-ai/providers/all";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { FileCredentialStore } from "./auth-store.js";
+
+const rootDir = import.meta.dirname;
+const configPath = join(rootDir, "agent.config.json");
+const config = existsSync(configPath)
+  ? JSON.parse(readFileSync(configPath, "utf8"))
+  : {};
+const rawAuth = config.models?.authFile || "./data/auth.json";
+const authPath = rawAuth.startsWith("~/")
+  ? join(homedir(), rawAuth.slice(2))
+  : resolve(rootDir, rawAuth);
+
+const providerId = process.argv[2];
+if (!providerId) {
+  console.error(
+    "Usage: npm run login -- <providerId> (e.g. anthropic, openai-codex, google-ai-ultra, openrouter)",
+  );
+  process.exit(1);
+}
+
+const models = createModels({ credentials: new FileCredentialStore(authPath) });
+for (const p of builtinProviders()) models.setProvider(p);
+if (
+  providerId === "google-ai-ultra" &&
+  process.env.GOOGLE_AI_ULTRA_CLIENT_ID &&
+  process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET
+) {
+  models.setProvider(
+    googleAiUltraProvider({
+      clientId: process.env.GOOGLE_AI_ULTRA_CLIENT_ID,
+      clientSecret: process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET,
+    }),
+  );
+}
+
+const rl = createInterface({ input: process.stdin, output: process.stdout });
+try {
+  await models.login(providerId, "oauth", {
+    notify(ev) {
+      if (ev.type === "auth_url") {
+        console.log("\\nOpen in browser:", ev.url);
+        if (ev.instructions) console.log(ev.instructions);
+      } else if (ev.type === "device_code") {
+        console.log("\\nVerification URL:", ev.verificationUriComplete || ev.verificationUri);
+        console.log("Code:", ev.userCode);
+      } else if (ev.type === "progress" || ev.type === "info") {
+        console.log(ev.message);
+      }
+    },
+    async prompt(p) {
+      if (p.type === "select" && Array.isArray(p.options) && p.options.length) {
+        console.log("\\n" + (p.message || "Select an option:"));
+        p.options.forEach((opt, idx) => {
+          const mark = opt.id === p.default ? " (default)" : "";
+          console.log(\`  \${idx + 1}. \${opt.label || opt.id} [\${opt.id}]\${mark}\`);
+        });
+        const ans = (await rl.question("Choose [1-" + p.options.length + "]: ")).trim();
+        if (!ans && p.default) return p.default;
+        const num = Number(ans);
+        if (Number.isInteger(num) && num >= 1 && num <= p.options.length) {
+          return p.options[num - 1].id;
+        }
+        return ans;
+      }
+      return (await rl.question((p.message || "Enter value") + ": ")).trim();
+    },
+  });
+  console.log("Saved OAuth credentials for", providerId, "to", authPath);
+} finally {
+  rl.close();
+}
+`,
   );
 
   writeFileSync(
@@ -439,7 +544,10 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import {
+  builtinProviders,
+  googleAiUltraProvider,
+} from "@earendil-works/pi-ai/providers/all";
 import {
   Harness,
   MemoryStorage,
@@ -449,8 +557,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { FileCredentialStore } from "./auth-store.js";
 import { serveSocket, serveStdio } from "./bridge.js";
 
 const rootDir = import.meta.dirname;
@@ -463,7 +573,11 @@ const storageKind = config.storage?.kind === "memory" ? "memory" : "sqlite";
 const dbPath = resolve(rootDir, config.storage?.path || "./data/state.sqlite");
 if (storageKind === "sqlite") mkdirSync(dirname(dbPath), { recursive: true });
 
-const models = createModels();
+const rawAuthFile = config.models?.authFile || "./data/auth.json";
+const authPath = rawAuthFile.startsWith("~/")
+  ? join(homedir(), rawAuthFile.slice(2))
+  : resolve(rootDir, rawAuthFile);
+const models = createModels({ credentials: new FileCredentialStore(authPath) });
 const enabledProviders = new Set(config.models?.providers || ["faux", "openai"]);
 if (enabledProviders.has("faux")) {
   const faux = fauxProvider({ tokensPerSecond: 35 });
@@ -492,6 +606,18 @@ for (const provider of builtinProviders()) {
   if (enabledProviders.has(provider.id)) {
     models.setProvider(provider);
   }
+}
+if (
+  enabledProviders.has("google-ai-ultra") &&
+  process.env.GOOGLE_AI_ULTRA_CLIENT_ID &&
+  process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET
+) {
+  models.setProvider(
+    googleAiUltraProvider({
+      clientId: process.env.GOOGLE_AI_ULTRA_CLIENT_ID,
+      clientSecret: process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET,
+    }),
+  );
 }
 
 const registry = createRegistry();
