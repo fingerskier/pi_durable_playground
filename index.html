@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Pi Durable Playground</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <aside>
+      <h2><b>π</b> Durable <small>STUDIO</small></h2>
+      <header>
+        INSTANCES
+        <span class="row">
+          <button id="scaffoldBtn" title="Scaffold new Pi.Durable project">
+            ⚡
+          </button>
+          <button id="add" title="Add external instance">＋</button>
+        </span>
+      </header>
+      <nav id="instances"></nav>
+      <header>
+        CONVERSATIONS<button id="new" title="Create conversation">＋</button>
+      </header>
+      <nav id="threads"></nav>
+      <footer class="side-footer">
+        <button id="providersBtn" class="wide">⚙ Global Providers</button>
+        <small>PI DURABLE · 1.12.0</small>
+      </footer>
+    </aside>
+    <main>
+      <header>
+        <section>
+          <div class="title-row">
+            <strong id="title">No instance selected</strong>
+            <span id="restartBadge" class="pill warn" hidden
+              >Restart to apply</span
+            >
+            <span id="codeBadge" class="pill warn" hidden>Code changed</span>
+          </div>
+          <small id="status"></small>
+        </section>
+        <div class="row">
+          <div class="segmented" id="modeSwitch">
+            <button id="modeGraph" class="active">Fleet</button>
+            <button id="modeModules">Modules</button>
+            <button id="modeConv">Conversation</button>
+          </div>
+          <button id="piCliBtn" title="Open Pi CLI in project directory" hidden>
+            Edit in Pi CLI
+          </button>
+          <button id="restartBtn" class="warn-btn" hidden>Restart</button>
+          <button id="remove" hidden>Remove</button>
+          <button id="power" hidden></button>
+        </div>
+      </header>
+      <div id="error" hidden></div>
+      <section id="graphView">
+        <div class="graph-toolbar">
+          <small id="graphSummary"></small>
+          <div class="row">
+            <button id="graphScaffold">⚡ Scaffold project</button>
+            <button id="graphAdd" class="accent">＋ Add instance</button>
+          </div>
+        </div>
+        <div class="graph-stage" id="graphStage">
+          <svg id="graphEdges" aria-hidden="true"></svg>
+          <div class="graph-col" id="graphInstances"></div>
+          <div class="graph-col" id="graphDetails"></div>
+        </div>
+      </section>
+      <section id="moduleView" hidden>
+        <div class="graph-toolbar">
+          <small id="moduleSummary"></small>
+          <div class="row">
+            <button id="moduleRefresh">↻ Refresh</button>
+            <button id="moduleNewExt" class="accent">
+              ＋ New extension in Pi CLI
+            </button>
+          </div>
+        </div>
+        <div class="module-stage" id="moduleStage">
+          <svg id="moduleEdges" aria-hidden="true"></svg>
+          <div class="graph-col" id="modInfra"></div>
+          <div class="graph-col mod-hub-col" id="modHub"></div>
+          <div class="graph-col" id="modExts"></div>
+        </div>
+        <div id="moduleInspector" class="module-inspector"></div>
+      </section>
+      <section id="convView" hidden>
+        <div id="log"></div>
+        <section id="composer">
+          <textarea
+            id="input"
+            placeholder="Message this conversation…"
+          ></textarea>
+          <div class="row">
+            <button id="abort">Abort</button
+            ><button id="continue">Continue</button><i></i
+            ><button id="steer">Steer</button
+            ><button class="accent" id="send">Send ↵</button>
+          </div>
+        </section>
+      </section>
+    </main>
+    <aside id="right">
+      <header>INSPECTOR &amp; GUIDE</header>
+      <div class="row" id="tabs">
+        <button data-tab="Live">Live</button>
+        <button data-tab="Instance">Instance</button>
+        <button data-tab="Guide">Guide</button>
+        <button data-tab="Tasks">Tasks</button>
+        <button data-tab="Inspect">Inspect</button>
+      </div>
+      <div id="Live">
+        <div class="section-banner live-banner">
+          Live runtime · introspection &amp; per-conversation controls
+        </div>
+        <header>REGISTERED EXTENSIONS &amp; TOOLS</header>
+        <div id="registryList" class="chip-list"></div>
+        <div id="registryTools" class="tool-list"></div>
+        <hr />
+        <header>HOST PROVIDER AUTH</header>
+        <div id="hostAuthList" class="tool-list"></div>
+        <hr />
+        <header>CONVERSATION AGENT</header>
+        <label>Model<select id="model"></select></label>
+        <div class="row two-col">
+          <label
+            >Thinking level<select id="thinking">
+              <option value="">Default</option>
+              <option value="off">Off</option>
+              <option value="minimal">Minimal</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">XHigh</option>
+              <option value="max">Max</option>
+            </select></label
+          >
+          <label
+            >Max tool rounds<input type="number" min="1" id="limit"
+          /></label>
+        </div>
+        <label class="inline-check"
+          ><input type="checkbox" id="tools" /> Enable registered tools in this
+          conversation</label
+        >
+        <label
+          >Per-conversation instructions<textarea
+            id="agentInstructions"
+            placeholder="Optional instructions appended after extension sections…"
+          ></textarea
+        ></label>
+        <label
+          >Working directory (cwd)<input
+            id="agentCwd"
+            placeholder="Optional path passed to env"
+        /></label>
+        <button class="wide" id="apply">Apply to conversation</button>
+        <hr />
+        <header>CONTEXT</header>
+        <label>Summary guidance or handoff note<input id="note" /></label>
+        <div class="row">
+          <button id="compact">Compact</button
+          ><button id="reset">Reset context</button>
+        </div>
+      </div>
+      <div id="Instance" hidden>
+        <div class="section-banner restart-banner">
+          External Pi.Durable project · edit code in Pi CLI, restart to apply
+          changes
+        </div>
+        <div id="pendingNotice" class="pending-box" hidden>
+          <span id="pendingText"
+            >Changes detected. Restart or reconnect to apply.</span
+          >
+          <button id="restartNow" class="warn-btn">Restart / Reconnect</button>
+        </div>
+        <button class="wide accent" id="editInPiCli">
+          Open project in Pi CLI terminal
+        </button>
+        <div id="projectMeta" class="meta-card"></div>
+        <hr />
+        <div class="mod-prop-head">
+          <header>CONNECTION PROFILE</header>
+          <button type="button" id="redetectProfileBtn">Re-detect</button>
+        </div>
+        <label>Display name<input id="editName" /></label>
+        <label
+          >Connection mode<select id="editMode">
+            <option value="stdio">Managed project (stdio)</option>
+            <option value="daemon">Attach to daemon (socket / TCP)</option>
+            <option value="observe">Observe SQLite (zero-code read-only)</option>
+          </select></label
+        >
+        <label
+          >SSH destination · optional<input
+            id="editHost"
+            placeholder="Leave blank for local"
+        /></label>
+        <label id="editDirWrap"
+          >Project directory
+          <div class="path-row">
+            <input id="editProjectDir" placeholder="/path/to/my-agent" />
+            <button type="button" id="pickEditDir">Browse</button>
+          </div></label
+        >
+        <label id="editCmdWrap"
+          >Launch command (stdio bridge)<input
+            id="editCommand"
+            placeholder="node index.js --stdio"
+        /></label>
+        <label id="editEndpointWrap"
+          >Daemon socket path or host:port
+          <div class="path-row">
+            <input
+              id="editEndpoint"
+              placeholder="/path/to/playground.sock or 127.0.0.1:4123"
+            />
+            <button type="button" id="pickEditEndpoint">Browse</button>
+          </div></label
+        >
+        <label id="editDbWrap"
+          >SQLite database path
+          <div class="path-row">
+            <input id="editDbPath" placeholder="/path/to/state.sqlite" />
+            <button type="button" id="pickEditDb">Browse</button>
+          </div></label
+        >
+        <small id="editFeedback" hidden></small>
+        <button class="wide" id="saveProfile">Save connection settings</button>
+      </div>
+      <div id="Guide" hidden>
+        <div class="section-banner live-banner">
+          Pi.Durable capabilities &amp; recipes · launch any recipe in Pi CLI
+        </div>
+        <div id="sdkCatalog" class="catalog"></div>
+      </div>
+      <div id="Tasks" hidden>
+        <div id="tasks"></div>
+        <pre id="graph"></pre>
+      </div>
+      <div id="Inspect" hidden>
+        <div class="row">
+          <select id="source">
+            <option>Live view</option>
+            <option>Usage</option>
+            <option>Inbox</option>
+            <option>Snapshot</option>
+            <option>History</option></select
+          ><button id="inspect">Snapshot</button>
+        </div>
+        <div id="pages" hidden>
+          <button id="latest">Newest</button>
+          <button id="older">Older →</button>
+        </div>
+        <pre id="raw"></pre>
+      </div>
+    </aside>
+
+    <dialog id="addDialog">
+      <form id="addForm">
+        <h3>Add external Pi.Durable instance</h3>
+        <label
+          >Display name<input id="addName" required placeholder="my-agent"
+        /></label>
+        <label
+          >Connection mode<select id="addMode">
+            <option value="stdio">Managed project (stdio)</option>
+            <option value="daemon">Attach to daemon (socket / TCP)</option>
+            <option value="observe">Observe SQLite (zero-code read-only)</option>
+          </select></label
+        >
+        <label
+          >SSH destination · optional<input
+            id="addHost"
+            placeholder="user@machine (leave blank for local)"
+        /></label>
+        <label id="addDirWrap"
+          >Project directory
+          <div class="path-row">
+            <input id="addProjectDir" placeholder="/path/to/my-agent" />
+            <button type="button" id="pickAddDir">Browse</button>
+          </div></label
+        >
+        <label id="addCmdWrap"
+          >Launch command<input
+            id="addCommand"
+            value="node index.js --stdio"
+        /></label>
+        <label id="addEndpointWrap" hidden
+          >Daemon socket path or host:port
+          <div class="path-row">
+            <input
+              id="addEndpoint"
+              placeholder="/path/to/playground.sock or 127.0.0.1:4123"
+            />
+            <button type="button" id="pickAddEndpoint">Browse</button>
+          </div></label
+        >
+        <label id="addDbWrap" hidden
+          >SQLite database file
+          <div class="path-row">
+            <input id="addDbPath" placeholder="/path/to/state.sqlite" />
+            <button type="button" id="pickAddDb">Browse</button>
+          </div></label
+        >
+        <small id="dialogError" class="err-text" hidden></small>
+        <div class="row">
+          <button type="button" id="cancelAdd">Cancel</button><i></i
+          ><button class="accent">Add instance</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="scaffoldDialog">
+      <form id="scaffoldForm">
+        <h3>Scaffold new Pi.Durable project</h3>
+        <label
+          >Project name<input
+            id="scafName"
+            required
+            placeholder="my-durable-agent"
+        /></label>
+        <label
+          >Target directory
+          <div class="path-row">
+            <input
+              id="scafDir"
+              required
+              placeholder="/home/you/Projects/my-durable-agent"
+            />
+            <button type="button" id="pickScafDir">Browse</button>
+          </div></label
+        >
+        <small
+          >Creates a standalone Node.js project with package.json, index.js,
+          extensions/lab.js, and bridge.js (supports both daemon socket and
+          stdio). Run <code>npm install</code> in the directory (or via Pi CLI)
+          before starting.</small
+        >
+        <small id="scafError" class="err-text" hidden></small>
+        <div class="row">
+          <button type="button" id="cancelScaf">Cancel</button><i></i
+          ><button class="accent">Create project</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="providersDialog" class="wide-dialog">
+      <div class="mod-prop-head">
+        <h3 id="providersDialogTitle">Providers</h3>
+        <button type="button" id="closeProviders">Close</button>
+      </div>
+      <small id="providersDialogNote"
+        >Configure available providers &amp; favorite models for autocomplete.
+        OAuth sign-in runs directly on the selected instance's host (local or
+        SSH).</small
+      >
+      <div class="providers-layout">
+        <div class="providers-list-col">
+          <div class="mod-prop-head">
+            <strong>Configured</strong>
+            <button type="button" id="newProviderBtn">＋ New</button>
+          </div>
+          <div id="providersList" class="providers-list"></div>
+        </div>
+        <form id="providerForm" class="providers-form-col">
+          <strong id="providerFormTitle">Add provider</strong>
+          <label
+            >Quick-fill from Pi AI built-in catalog
+            <select id="provBuiltinPick"></select
+          ></label>
+          <div class="row two-col">
+            <label
+              >Provider ID<input
+                id="provId"
+                required
+                pattern="[a-z0-9][a-z0-9_\-]{0,47}"
+                placeholder="anthropic"
+            /></label>
+            <label
+              >Display label<input
+                id="provLabel"
+                required
+                placeholder="Anthropic"
+            /></label>
+          </div>
+          <div class="row two-col">
+            <label
+              >Auth mode<select id="provAuthMode">
+                <option value="both">API key or OAuth</option>
+                <option value="oauth">OAuth / Subscription</option>
+                <option value="api_key">API key only</option>
+                <option value="none">None (offline)</option>
+              </select></label
+            >
+            <label
+              >API key / OAuth client env hint<input
+                id="provEnv"
+                placeholder="ANTHROPIC_API_KEY"
+            /></label>
+          </div>
+          <label
+            >Base URL · optional<input
+              id="provBaseUrl"
+              placeholder="http://127.0.0.1:11434/v1"
+          /></label>
+          <div id="provHostOAuthRow" class="oauth-box" hidden>
+            <div class="mod-prop-head">
+              <strong id="provHostOAuthTitle">Host OAuth</strong>
+              <span id="provHostOAuthPill" class="pill">OAuth</span>
+            </div>
+            <div class="row">
+              <button type="button" id="provHostLoginBtn" class="accent">
+                Sign in on host
+              </button>
+            </div>
+          </div>
+          <label
+            >Custom / favorite model IDs (one per line or comma-separated)<textarea
+              id="provModels"
+              placeholder="claude-sonnet-4-5&#10;qwen2.5-coder:32b"
+            ></textarea
+          ></label>
+          <small id="provError" class="err-text" hidden></small>
+          <small id="provFeedback" class="ok-text" hidden></small>
+          <div class="row">
+            <button type="button" id="deleteProviderBtn" hidden>Delete</button
+            ><i></i>
+            <button class="accent" type="submit">Save provider</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <script type="module" src="ui.js"></script>
+  </body>
+</html>
