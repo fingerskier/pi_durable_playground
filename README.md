@@ -1,4 +1,4 @@
-# pi_durable_playground
+# Pi.Durable Studio
 GUI atop Pi.Durable
 
 ## Features
