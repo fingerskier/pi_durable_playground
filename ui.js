@@ -324,6 +324,7 @@ function updateOAuthBox(providerId, oauthSupported) {
 
 function loadProviderForm(p) {
   $("provError").hidden = true;
+  $("provFeedback").hidden = true;
   $("oauthLiveMsg").hidden = true;
   if (!p) {
     editingProviderId = null;
@@ -2162,6 +2163,7 @@ function refreshModelsInspectorPreservingDraft() {
 $("providerForm").onsubmit = async (e) => {
   e.preventDefault();
   $("provError").hidden = true;
+  $("provFeedback").hidden = true;
   const entry = {
     id: $("provId").value.trim().toLowerCase(),
     label: $("provLabel").value.trim(),
@@ -2181,6 +2183,8 @@ $("providerForm").onsubmit = async (e) => {
     studioAuthFile = res.authFile || studioAuthFile;
     const saved = globalProviders.find((p) => p.id === entry.id);
     loadProviderForm(saved || null);
+    $("provFeedback").textContent = `Saved provider "${entry.label}" (${entry.id}).`;
+    $("provFeedback").hidden = false;
     refreshModelsInspectorPreservingDraft();
   } catch (err) {
     $("provError").textContent = err.message;
@@ -2190,8 +2194,10 @@ $("providerForm").onsubmit = async (e) => {
 
 $("deleteProviderBtn").onclick = async () => {
   if (!editingProviderId || editingProviderId === "faux") return;
+  const deletedId = editingProviderId;
   $("provError").hidden = true;
-  const next = globalProviders.filter((p) => p.id !== editingProviderId);
+  $("provFeedback").hidden = true;
+  const next = globalProviders.filter((p) => p.id !== deletedId);
   try {
     const res = await pi.send(0, "save-providers", next);
     globalProviders = res.providers;
@@ -2199,6 +2205,8 @@ $("deleteProviderBtn").onclick = async () => {
     oauthStatus = res.authStatus || oauthStatus;
     studioAuthFile = res.authFile || studioAuthFile;
     loadProviderForm(globalProviders[0] || null);
+    $("provFeedback").textContent = `Deleted provider "${deletedId}".`;
+    $("provFeedback").hidden = false;
     refreshModelsInspectorPreservingDraft();
   } catch (err) {
     $("provError").textContent = err.message;
