@@ -67,6 +67,25 @@ test("scaffoldProject creates agent.config.json + auto-loaded extensions and ins
   assert.equal(info.modules[0].enabled, true);
   assert.equal(info.sqliteFiles.length, 1);
   assert.equal(info.socketFiles.length, 1);
+  assert.equal(info.suggestedCommand, "node index.js --stdio");
+  assert.equal(info.suggestedEndpoint, join(target, "data", "playground.sock"));
+  assert.equal(info.suggestedDbPath, join(target, "data", "state.sqlite"));
+
+  // Projects with custom scripts.stdio (e.g. TypeScript src/index.ts) suggest that exact command.
+  const tsDir = join(dir, "ts-agent");
+  scaffoldProject(tsDir, { name: "TS Agent" });
+  writeFileSync(
+    join(tsDir, "package.json"),
+    JSON.stringify({
+      name: "ts-agent",
+      scripts: { stdio: "node --env-file-if-exists=.env src/index.ts --stdio" },
+    }),
+  );
+  const tsInfo = inspectProjectDir(tsDir);
+  assert.equal(
+    tsInfo.suggestedCommand,
+    "node --env-file-if-exists=.env src/index.ts --stdio",
+  );
 
   // saveAgentConfig normalizes fields and toggles disabled extensions.
   const updated = saveAgentConfig(target, {

@@ -2104,19 +2104,90 @@ $("deleteProviderBtn").onclick = async () => {
 $("addMode").onchange = () => syncModeFields("add", $("addMode").value);
 $("editMode").onchange = () => syncModeFields("edit", $("editMode").value);
 
-async function bindPicker(btnId, inputId, kind) {
+async function autoFillFromDir(prefix, dir, forceAll = false) {
+  const cleanDir = String(dir || "").trim();
+  if (!cleanDir) return null;
+  if ($(prefix + "Host")?.value.trim()) return null;
+  let info;
+  try {
+    info = await pi.send(0, "inspect-project", { dir: cleanDir });
+  } catch {
+    return null;
+  }
+  if (!info?.exists) return info;
+  if (prefix === "add" && !$("addName").value.trim() && info.packageName) {
+    $("addName").value = info.packageName;
+  }
+  if (
+    info.suggestedCommand &&
+    (forceAll ||
+      !$(prefix + "Command").value.trim() ||
+      $(prefix + "Command").value.trim() === "node index.js --stdio")
+  ) {
+    $(prefix + "Command").value = info.suggestedCommand;
+  }
+  if (
+    info.suggestedEndpoint &&
+    (forceAll || !$(prefix + "Endpoint").value.trim())
+  ) {
+    $(prefix + "Endpoint").value = info.suggestedEndpoint;
+  }
+  if (
+    info.suggestedDbPath &&
+    (forceAll || !$(prefix + "DbPath").value.trim())
+  ) {
+    $(prefix + "DbPath").value = info.suggestedDbPath;
+  }
+  return info;
+}
+
+async function bindPicker(btnId, inputId, kind, onPicked) {
   $(btnId).onclick = async () => {
     const picked = await pi.send(0, "pick-path", { kind });
-    if (picked) $(inputId).value = picked;
+    if (picked) {
+      $(inputId).value = picked;
+      if (onPicked) await onPicked(picked);
+    }
   };
 }
-bindPicker("pickAddDir", "addProjectDir", "dir");
+bindPicker("pickAddDir", "addProjectDir", "dir", (dir) =>
+  autoFillFromDir("add", dir, false),
+);
 bindPicker("pickAddEndpoint", "addEndpoint", "socket");
 bindPicker("pickAddDb", "addDbPath", "sqlite");
-bindPicker("pickEditDir", "editProjectDir", "dir");
+bindPicker("pickEditDir", "editProjectDir", "dir", (dir) =>
+  autoFillFromDir("edit", dir, true),
+);
 bindPicker("pickEditEndpoint", "editEndpoint", "socket");
 bindPicker("pickEditDb", "editDbPath", "sqlite");
 bindPicker("pickScafDir", "scafDir", "dir");
+
+$("addProjectDir").addEventListener("change", () =>
+  autoFillFromDir("add", $("addProjectDir").value, false),
+);
+
+$("redetectProfileBtn").onclick = async () => {
+  $("editFeedback").hidden = true;
+  if ($("editHost").value.trim()) {
+    $("editFeedback").textContent =
+      "Auto-detect only inspects local project directories.";
+    $("editFeedback").className = "err-text";
+    $("editFeedback").hidden = false;
+    return;
+  }
+  const dir = $("editProjectDir").value.trim();
+  const info = await autoFillFromDir("edit", dir, true);
+  if (!info?.exists) {
+    $("editFeedback").textContent = "Project directory not found: " + (dir || "(empty)");
+    $("editFeedback").className = "err-text";
+    $("editFeedback").hidden = false;
+    return;
+  }
+  $("editFeedback").textContent =
+    `Detected "${info.suggestedCommand}" — click Save connection settings to apply.`;
+  $("editFeedback").className = "ok-text";
+  $("editFeedback").hidden = false;
+};
 
 $("addForm").onsubmit = async (e) => {
   e.preventDefault();

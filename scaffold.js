@@ -826,6 +826,25 @@ export function inspectProjectDir(dir) {
     } catch {}
   }
 
+  const suggestedCommand =
+    typeof pkg?.scripts?.stdio === "string" && pkg.scripts.stdio.trim()
+      ? pkg.scripts.stdio.trim()
+      : entrypoint
+        ? `node ${entrypoint} --stdio`
+        : "node index.js --stdio";
+  const suggestedEndpoint =
+    socketFiles[0] ||
+    (agentConfig?.transport?.mode === "tcp"
+      ? `${agentConfig.transport.host}:${agentConfig.transport.port}`
+      : agentConfig?.transport?.socketPath
+        ? resolve(dir, agentConfig.transport.socketPath)
+        : "");
+  const suggestedDbPath =
+    sqliteFiles[0] ||
+    (agentConfig?.storage?.kind === "sqlite" && agentConfig?.storage?.path
+      ? resolve(dir, agentConfig.storage.path)
+      : "");
+
   return {
     exists: true,
     dir,
@@ -838,6 +857,9 @@ export function inspectProjectDir(dir) {
     agentConfigError,
     entrypoint,
     usesAgentConfig,
+    suggestedCommand,
+    suggestedEndpoint,
+    suggestedDbPath,
     modules,
     sqliteFiles,
     socketFiles,
