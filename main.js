@@ -136,8 +136,10 @@ function spawnPiTerminal({ cwd, host, prompt }) {
   return spawnTerminalCommand({
     cwd,
     host,
-    localCmd: prompt ? ["pi", prompt] : ["pi"],
-    remoteCmd: prompt ? `exec pi ${shellQuote(prompt)}` : "exec pi",
+    localCmd: prompt ? ["pi", "--append-system-prompt", prompt] : ["pi"],
+    remoteCmd: prompt
+      ? `exec pi --append-system-prompt ${shellQuote(prompt)}`
+      : "exec pi",
   });
 }
 
