@@ -306,6 +306,12 @@ async function launch() {
         runningConfig: config,
       });
       let error = "";
+      const readyTimer = setTimeout(() => {
+        if (entry.status === "Starting") {
+          error = "Timed out waiting for daemon handshake";
+          socket.destroy();
+        }
+      }, 15000);
       socket.on("error", (e) => {
         error = e.message;
       });
@@ -316,6 +322,7 @@ async function launch() {
         try {
           const data = JSON.parse(line);
           if (data.ready) {
+            clearTimeout(readyTimer);
             entry.status = "Online";
             emit({ status: "Online" });
           } else {
@@ -326,6 +333,7 @@ async function launch() {
         }
       });
       socket.once("close", (hadError) => {
+        clearTimeout(readyTimer);
         rl.close();
         watcher?.close();
         if (live.get(profile) === entry) live.delete(profile);
@@ -412,6 +420,14 @@ async function launch() {
       runningConfig: config,
     });
     let error = "";
+    const readyTimer = setTimeout(() => {
+      if (entry.status === "Starting") {
+        error = "Timed out waiting for instance handshake";
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGTERM");
+        }
+      }
+    }, 15000);
     child.stderr.on("data", (chunk) => {
       error = (error + chunk).slice(-2000);
     });
@@ -428,6 +444,7 @@ async function launch() {
       try {
         const data = JSON.parse(line);
         if (data.ready) {
+          clearTimeout(readyTimer);
           entry.status = "Online";
           emit({ status: "Online" });
         } else {
@@ -438,6 +455,7 @@ async function launch() {
       }
     });
     child.once("close", (code) => {
+      clearTimeout(readyTimer);
       rl.close();
       watcher?.close();
       if (live.get(profile) === entry) live.delete(profile);
@@ -514,12 +532,12 @@ async function launch() {
             pendingRestart: !sameLaunch(running.config, p),
             codeChanged: running.codeChanged,
           });
-          const listCmd = JSON.stringify({ op: "list" }) + "\n";
+          const syncCmd = JSON.stringify({ op: "sync" }) + "\n";
           try {
             if (running.kind === "socket" && running.socket?.writable) {
-              running.socket.write(listCmd);
+              running.socket.write(syncCmd);
             } else if (running.child?.stdin && !running.child.stdin.writableEnded) {
-              running.child.stdin.write(listCmd);
+              running.child.stdin.write(syncCmd);
             }
           } catch {}
         });
@@ -647,6 +665,7 @@ async function launch() {
       if (running) {
         publish(index, { status: "Stopping" });
         await disconnectEntry(running);
+        if (live.get(profile) === running) live.delete(profile);
       }
       const nextIndex = profiles.indexOf(profile);
       if (nextIndex !== -1) connect(nextIndex);

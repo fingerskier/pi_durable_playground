@@ -220,6 +220,12 @@ test("serveSocket allows attach, detach without stopping daemon, and reconnect o
     serveSocket(harness, { socketPath: regularFile }),
     /non-socket/,
   );
+
+  // TCP mode refuses non-loopback host unless allowRemote is explicitly set.
+  await assert.rejects(
+    serveSocket(harness, { host: "0.0.0.0", port: 4123 }),
+    /non-loopback/,
+  );
 });
 
 test("observe.js does not mutate an unrelated SQLite database", (t) => {

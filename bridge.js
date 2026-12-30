@@ -197,6 +197,14 @@ export function createController(harness, options = {}) {
       switch (op) {
         case "ping":
           return safeEmit({ pong: true });
+        case "sync":
+          safeEmit({ graph: graph.value });
+          if (current && watch) {
+            safeEmit({ view: watch.value, id: current.id });
+          } else {
+            safeEmit({ view: null, id: null });
+          }
+          return list();
         case "list":
           return list();
         case "select":
@@ -407,15 +415,27 @@ async function ensureUnusedSocketPath(socketPath) {
   unlinkSync(socketPath);
 }
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+
 /**
  * Serve multiple attach/detach NDJSON Playground clients over a Unix socket or TCP port.
  * Disconnecting a client leaves the Harness running.
  */
 export async function serveSocket(harness, options = {}) {
-  const { socketPath, port, host = "127.0.0.1", ...controllerOptions } =
-    options;
+  const {
+    socketPath,
+    port,
+    host = "127.0.0.1",
+    allowRemote = false,
+    ...controllerOptions
+  } = options;
   if (!socketPath && !port)
     throw Error("serveSocket requires socketPath or port");
+  if (!socketPath && !allowRemote && !LOOPBACK_HOSTS.has(host)) {
+    throw Error(
+      `Refusing to bind unauthenticated TCP bridge on non-loopback host "${host}". Bind to 127.0.0.1 and tunnel over SSH, or pass allowRemote: true.`,
+    );
+  }
   if (socketPath) await ensureUnusedSocketPath(socketPath);
   const controller = createController(harness, controllerOptions);
   const clients = new Set();

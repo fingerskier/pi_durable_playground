@@ -133,20 +133,32 @@ export class FileCredentialStore {
       fsConstants.O_CREAT |
       fsConstants.O_EXCL |
       (fsConstants.O_NOFOLLOW || 0);
-    let acquired = false;
-    while (!acquired) {
+    let lockIno = null;
+    while (lockIno === null) {
       try {
         const fd = openSync(lockPath, flags, 0o600);
         writeFileSync(fd, String(process.pid) + "\n", "utf8");
         closeSync(fd);
-        acquired = true;
+        lockIno = lstatSync(lockPath).ino;
       } catch (e) {
         if (e.code !== "EEXIST") throw e;
         try {
           const st = statSync(lockPath);
           if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
-            unlinkSync(lockPath);
-            continue;
+            let holderAlive = false;
+            try {
+              const pid = Number.parseInt(readFileSync(lockPath, "utf8").trim(), 10);
+              if (Number.isInteger(pid) && pid > 0) {
+                process.kill(pid, 0);
+                holderAlive = true;
+              }
+            } catch (pe) {
+              if (pe.code === "EPERM") holderAlive = true;
+            }
+            if (!holderAlive) {
+              unlinkSync(lockPath);
+              continue;
+            }
           }
         } catch {}
         if (Date.now() >= deadline) {
@@ -155,24 +167,35 @@ export class FileCredentialStore {
         await sleep(LOCK_RETRY_MS);
       }
     }
+    const assertStillOwned = () => {
+      try {
+        if (lstatSync(lockPath).ino !== lockIno) {
+          throw Error("Lost auth file lock during operation");
+        }
+      } catch (e) {
+        if (e.message === "Lost auth file lock during operation") throw e;
+        throw Error("Lost auth file lock during operation");
+      }
+    };
     try {
-      return await fn();
+      return await fn(assertStillOwned);
     } finally {
       try {
-        unlinkSync(lockPath);
+        if (lstatSync(lockPath).ino === lockIno) unlinkSync(lockPath);
       } catch {}
     }
   }
 
   async modify(providerId, fn) {
     return this.#enqueue(() =>
-      this.#withFileLock(async () => {
+      this.#withFileLock(async (assertStillOwned) => {
         const all = this.#readAll();
         const current = Object.hasOwn(all, providerId)
           ? all[providerId]
           : undefined;
         const next = await fn(current);
         if (next !== undefined) {
+          assertStillOwned();
           all[providerId] = next;
           this.#writeAll(all);
           return next;
@@ -184,9 +207,10 @@ export class FileCredentialStore {
 
   async delete(providerId) {
     return this.#enqueue(() =>
-      this.#withFileLock(async () => {
+      this.#withFileLock(async (assertStillOwned) => {
         const all = this.#readAll();
         if (!Object.hasOwn(all, providerId)) return;
+        assertStillOwned();
         delete all[providerId];
         this.#writeAll(all);
       }),

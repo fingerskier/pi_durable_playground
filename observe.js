@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import { Harness, createRegistry } from "@earendil-works/pi-durable";
+import { CURRENT_SQLITE_SCHEMA_VERSION } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -26,6 +27,17 @@ function verifyDurableSqlite(dbPath) {
     if (missing.length) {
       throw Error(
         `Not a Pi.Durable SQLite database (missing tables: ${missing.join(", ")})`,
+      );
+    }
+    const row = probe
+      .prepare("SELECT MAX(version) AS version FROM durable_schema")
+      .get();
+    if (
+      typeof CURRENT_SQLITE_SCHEMA_VERSION === "number" &&
+      Number(row?.version || 0) < CURRENT_SQLITE_SCHEMA_VERSION
+    ) {
+      throw Error(
+        `Database schema v${row?.version ?? 0} is older than observer v${CURRENT_SQLITE_SCHEMA_VERSION}; refusing to migrate in observe mode.`,
       );
     }
   } finally {
