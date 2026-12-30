@@ -1,4 +1,4 @@
-# Pi Durable Studio (`pi_durable_playground`)
+# Pi.Durable Studio
 
 An Electron control plane and observatory for operating multiple external [`@earendil-works/pi-durable`](https://docs.earendil.com/pi/latest/durable) Node.js projects—locally or remotely over SSH / Tailscale.
 
@@ -10,6 +10,18 @@ Use Node.js 24+ and npm:
 npm ci
 npm start
 ```
+
+## Pi.Durable Agents
+
+- **Structure**
+  - A Node.js project
+  - Storage (SQLite or JSON files — part of the _durable_ part)
+  - Inference provision (model APIs or OAuth subscriptions)
+  - Extensions & Tools (JavaScript / TypeScript modules)
+  - Entrypoint: daemon+socket or stdio
+- **Maintenance**
+  - Run as a system process that auto-restarts (the other part of the _durable_ part)
+  - SSH or IP/TCP access via Tailscale (or similar)
 
 ## Core Workflow
 
