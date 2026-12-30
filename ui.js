@@ -1308,9 +1308,14 @@ function renderModuleInspector(cfg, modules) {
           const finalProv = defProv || checked[0];
           saveConfigPatch(
             (c) => {
+              const byProv = {
+                ...(c.models?.defaultsByProvider || {}),
+                [finalProv]: defModel,
+              };
               c.models = {
                 providers: checked,
                 default: { provider: finalProv, modelId: defModel },
+                defaultsByProvider: byProv,
                 authFile,
               };
             },
@@ -1380,9 +1385,17 @@ function renderModuleInspector(cfg, modules) {
 
     const ac = wireModelAutocomplete(defMInp, () => defPSel.value);
     defPSel.onchange = () => {
-      const list = modelsForProvider(defPSel.value);
-      if (list.length && !list.some((m) => m.id === defMInp.value.trim())) {
-        defMInp.value = list[0].id;
+      const pid = defPSel.value;
+      const savedForProv =
+        cfg.models.defaultsByProvider?.[pid] ||
+        (cfg.models.default?.provider === pid ? cfg.models.default.modelId : "");
+      if (savedForProv) {
+        defMInp.value = savedForProv;
+      } else {
+        const list = modelsForProvider(pid);
+        if (list.length && !list.some((m) => m.id === defMInp.value.trim())) {
+          defMInp.value = list[0].id;
+        }
       }
       ac.refresh();
     };

@@ -29,6 +29,7 @@ export const DEFAULT_AGENT_CONFIG = {
   },
   models: {
     default: { provider: "faux", modelId: "faux-1" },
+    defaultsByProvider: { faux: "faux-1" },
     providers: ["faux", "openai"],
     authFile: "./data/auth.json",
   },
@@ -96,6 +97,21 @@ export function normalizeAgentConfig(raw) {
         ? "faux-1"
         : "gpt-4o-mini";
 
+  const defaultsByProvider = {};
+  if (
+    src.models?.defaultsByProvider &&
+    typeof src.models.defaultsByProvider === "object" &&
+    !Array.isArray(src.models.defaultsByProvider)
+  ) {
+    for (const [k, v] of Object.entries(src.models.defaultsByProvider)) {
+      const pid = String(k || "").trim().toLowerCase();
+      const mid = String(v || "").trim();
+      if (/^[a-z0-9][a-z0-9_-]{0,47}$/.test(pid) && mid) {
+        defaultsByProvider[pid] = mid;
+      }
+    }
+  }
+  defaultsByProvider[defaultProvider] = defaultModelId;
   const authFile =
     typeof src.models?.authFile === "string" && src.models.authFile.trim()
       ? src.models.authFile.trim()
@@ -151,6 +167,7 @@ export function normalizeAgentConfig(raw) {
     },
     models: {
       default: { provider: defaultProvider, modelId: defaultModelId },
+      defaultsByProvider,
       providers,
       authFile,
     },

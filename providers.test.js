@@ -72,13 +72,16 @@ test("providers CRUD persistence, validation, and symlink protection", (t) => {
   symlinkSync(other, sym);
   assert.throws(() => saveProviders(sym, initial), /symlinked/);
 
-  // agent.config.json accepts arbitrary valid provider IDs.
+  // agent.config.json accepts arbitrary valid provider IDs and preserves defaultsByProvider.
   const cfg = normalizeAgentConfig({
     models: {
       providers: ["faux", "anthropic", "ollama"],
       default: { provider: "anthropic", modelId: "claude-sonnet-4-5" },
+      defaultsByProvider: { openai: "gpt-5.4" },
     },
   });
   assert.deepEqual(cfg.models.providers, ["faux", "anthropic", "ollama"]);
   assert.equal(cfg.models.default.provider, "anthropic");
+  assert.equal(cfg.models.defaultsByProvider.openai, "gpt-5.4");
+  assert.equal(cfg.models.defaultsByProvider.anthropic, "claude-sonnet-4-5");
 });
