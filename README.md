@@ -1,46 +1,46 @@
-# Pi Durable Playground
+# Pi Durable Studio (`pi_durable_playground`)
 
-An Electron workbench for running several Pi Durable harnesses side by side. Each instance has a Node process, one SQLite session, its own extension registry and multiple conversations. The desktop starts the processes and controls them over standard input and output.
+An Electron control plane and observatory for operating multiple external [`@earendil-works/pi-durable`](https://docs.earendil.com/pi/latest/durable) Node.js projects—locally or remotely over SSH / Tailscale.
 
 ## Run locally
 
-Use Node.js 24 and npm. From this directory run
+Use Node.js 24+ and npm:
 
 ```sh
 npm ci
 npm start
 ```
 
-Choose **Start instance** on the included sandbox. Use **+** beside Instances to register another database, then start it. Switching instances leaves the other hosts running. Closing the window ends all host connections. Start an instance again to resume pending work. Abort cancels work, including background tasks in the selected conversation.
+## Core Workflow
 
-### First experiments
+1. **Fleet Graph:** Register existing external `Pi.Durable` Node.js projects (**＋ Add instance**) or generate a new standalone project on disk (**⚡ Scaffold project**).
+2. **Three Connection Modes:**
+   - **Managed project (`stdio`):** Starts, stops, and restarts an external project's NDJSON stdio bridge locally or over SSH. Adding a local project auto-detects `package.json`'s `scripts.stdio` (or `index.js` / `index.ts` / `src/index.js` / `src/index.ts`), socket, and SQLite paths.
+   - **Daemon attach (`daemon`):** Attaches to an already-running `Pi.Durable` daemon over a Unix domain socket or TCP `host:port` (locally, or over SSH `-W` / `socat`). Detaching leaves the daemon running.
+   - **Observe SQLite (`observe`):** Zero-code read-only observer for any existing `Pi.Durable` SQLite database (`observe.js` pre-verifies required tables read-only before opening `Harness.open(..., { readOnly: true })`).
+3. **Module Graph & `agent.config.json`:** Inspect a project's **Storage**, **Transport**, **Models & Providers** (with offline `@earendil-works/pi-ai` model autocomplete and per-provider saved defaults), **Harness Settings & Preamble**, and discovered `extensions/` / `src/extensions/` modules. Edit standard declarative properties in `agent.config.json`, and defer actual code edits to **`pi` CLI** in your system terminal (primed with `--append-system-prompt` so `pi` waits for your prompt).
+4. **Per-Host Provider Auth:** Credentials live on each agent's own host machine (`0600` `auth.json` via `FileCredentialStore` or host env vars). Live connected hosts report non-secret `providerAuth` status, and **Sign in** launches `npm run login -- <provider>` (with bundled `login-host.js` / `pi-ai login` fallback) locally or over `ssh -t`.
+5. **Conversation & Runtime Operations:** Live streaming transcripts, `Send` / `Steer` / `Continue` / `Abort`, conversation `Fork`, `Compact`, `Reset`, live per-conversation `configure()`, cancelable **Tasks** graph, and **Inspect** (Live view, Usage, Inbox, Snapshot, paginated History).
 
-1. Send a message. Offline Echo uses Pi AI's scripted faux provider. It exercises real Durable storage and execution without network inference. It does not interpret instructions.
-2. Send `/wait` and open **Tasks**. Stop the instance before five seconds elapse, then restart it. The timer should finish. Try again and abort instead.
-3. Send `/delegate Explain SQLite`. Open the child conversation after the parent finishes. Offline mode echoes the request. An actual model can choose the delegate tool itself. Child agents start with tools disabled.
-4. Fork an answer and switch models on the new branch. Use **Inspect → History** for paginated stored entries and **Snapshot** for the current context, runtime, agent and usage. Reset changes active context and retains stored history.
-5. Try **Steer** during a run to inject instructions at a tool boundary. **Send** queues a follow-up. **Continue** retries eligible unfinished work.
+## Remote Instances over SSH / Tailscale
 
-## Models and extensions
+Run your `Pi.Durable` project on a remote host (for example, a `systemd --user` daemon bound to `127.0.0.1:<port>` or `./data/playground.sock`). In Studio, set **SSH destination** to your Tailscale MagicDNS name or SSH alias (e.g. `user@my-pi`). Studio uses OpenSSH in batch mode with strict host key checking for daemon tunnels and `ssh -t` for interactive **Edit in Pi CLI** and **Sign in on host** terminals.
 
-Set `OPENAI_API_KEY` in the host environment before launching, select an OpenAI model and apply the configuration. Sending or resuming work on that model can incur charges and transmit conversation context to OpenAI. Use a fresh conversation to avoid sending previous experiments. Offline Echo is the default for new independent conversations. Model choice, tool access and round limits are conversation settings.
+## Architecture & Tests
 
-**Reload extension** reinstalls the built-in lab extension with edited system instructions for the whole instance. The next model request uses them. The only tools are delay and delegate. There is no shell, workspace access or arbitrary extension loader. Edit runtime.js and restart the host for new tool implementations.
+- `main.js` — Electron main process managing instance profiles (`userData/instances.json`), provider catalog (`userData/providers.json`), stdio/socket/SSH transports, `fs.watch` code-change detection, and system terminal spawning.
+- `preload.cjs` — Sandboxed `contextBridge` IPC surface.
+- `bridge.js` — Reusable NDJSON bridge (`createController`, `serveStdio`, `serveSocket`) copied into scaffolded projects for multi-client attach/detach.
+- `observe.js` — Zero-code read-only SQLite observer worker.
+- `scaffold.js` — Standalone external project scaffolder (`agent.config.json` + auto-loaded `extensions/*.js` + `login.js` + `auth-store.js`) and static project inspector.
+- `auth-store.js` & `login-host.js` — Cross-process-locked `0600` `FileCredentialStore` and fallback CLI OAuth login helper.
+- `providers.js` — Provider catalog backed by `@earendil-works/pi-ai/providers/all`.
+- `index.html`, `style.css`, `ui.js` — Renderer UI (Fleet Graph, Module Graph, Conversation view, 5-tab Inspector & Guide).
 
-## Remote instances
+Run the test suite with:
 
-On a trusted Unix host, check out this same revision in `~/pi_durable_playground`. Install Node 24 and run `npm ci --omit=dev` there. Ensure node is on the noninteractive SSH PATH. Configure an SSH alias, verify its host key and set up key authentication first. Enter the alias or user@host in **Add instance**. The desktop uses OpenSSH in batch mode with strict host key checking.
+```sh
+npm test
+```
 
-This starts a companion host over SSH for the connection's lifetime. Reconnect by starting the same database again. Attaching to an arbitrary existing process and sharing a live instance between clients are outside this version. No TCP listener is required.
-
-## Storage and architecture
-
-- `main.js` manages profiles under Electron userData and one child process per running profile. `preload.cjs` exposes control and observation via isolated IPC.
-- `host.js` accepts newline-delimited JSON commands. It holds a separate SQLite lock to prevent competing playground writers. Local and SSH hosts run the same protocol.
-- `runtime.js` owns the SDK integration, watch subscriptions, task graph, durable timer and child delegation. `ui.js` renders watch snapshots and polls nothing.
-- Host data lives under `~/.pi-playground` or `PI_PLAYGROUND_HOME`. Each instance has a SQLite database, lock file and optional prompt JSON. Transcripts and prompts are plaintext. Stop the host before backing up the directory.
-- Run `npm test` for offline SQLite integration tests. Pi Durable is experimental. SDK packages are pinned together at 1.12.0. See the [SDK guide](https://docs.earendil.com/pi/latest/durable).
-
-## Further exploration
-
-The initial workbench covers lifecycle, object inspection, conversation management, prompting, streaming, agent configuration, context controls, persistence navigation and local/SSH hosts. Task scheduling and subagent orchestration currently use the two example tools. A general scheduler, editable tool registry, arbitrary extension hot reload and visual workflow editor remain open.
+`Pi.Durable` is experimental; SDK packages are pinned together at `1.12.0`.
