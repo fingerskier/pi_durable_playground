@@ -233,6 +233,32 @@ function renderProvidersDialog() {
   );
 }
 
+function updateHostOAuthRow(providerId, oauthSupported) {
+  const box = $("provHostOAuthRow");
+  const profile = index >= 0 ? profiles[index] : null;
+  const canLogin = Boolean(
+    providerId &&
+      oauthSupported &&
+      profile &&
+      (profile.projectDir || profile.dbPath),
+  );
+  box.hidden = !canLogin;
+  if (!canLogin) return;
+  const hostInfo = state().providerAuth?.[providerId];
+  const signedIn = Boolean(hostInfo?.authenticated);
+  const where = profile.host ? `${profile.name} (${profile.host})` : profile.name;
+  $("provHostOAuthTitle").textContent = `OAuth on ${where}`;
+  $("provHostOAuthPill").textContent = signedIn
+    ? `${hostInfo.source} ✓`
+    : state().status === "Online"
+      ? "Not signed in"
+      : "Host offline";
+  $("provHostOAuthPill").className = "pill" + (signedIn ? " online" : "");
+  $("provHostLoginBtn").textContent = signedIn
+    ? `Re-login on ${profile.name}`
+    : `Sign in on ${profile.name}`;
+}
+
 function loadProviderForm(p) {
   $("provError").hidden = true;
   $("provFeedback").hidden = true;
@@ -248,6 +274,7 @@ function loadProviderForm(p) {
     $("provBaseUrl").value = "";
     $("provModels").value = "";
     $("deleteProviderBtn").hidden = true;
+    updateHostOAuthRow("", false);
   } else {
     editingProviderId = p.id;
     $("providerFormTitle").textContent = `Edit provider · ${p.id}`;
@@ -262,11 +289,22 @@ function loadProviderForm(p) {
     $("provBaseUrl").value = p.baseUrl || "";
     $("provModels").value = (p.models || []).join("\n");
     $("deleteProviderBtn").hidden = p.id === "faux";
+    updateHostOAuthRow(
+      p.id,
+      Boolean(
+        p.oauthSupported ||
+          providerCatalog?.oauthCapableIds?.includes(p.id),
+      ),
+    );
   }
   renderProvidersDialog();
 }
 
 function openProvidersDialog() {
+  const profile = index >= 0 ? profiles[index] : null;
+  $("providersDialogTitle").textContent = profile
+    ? `Providers · ${profile.name}${profile.host ? " (" + profile.host + ")" : ""}`
+    : "Provider Catalog";
   const pick = $("provBuiltinPick");
   pick.replaceChildren(
     new Option("— Custom or choose Pi AI built-in —", ""),
@@ -1339,6 +1377,7 @@ function renderModuleInspector(cfg, modules) {
 
     const checks = el("div", "", "provider-checks");
     for (const p of known) {
+      const chip = el("div", "", "provider-chip");
       const lbl = el("label", "", "inline-check");
       const cb = document.createElement("input");
       cb.type = "checkbox";
@@ -1354,7 +1393,18 @@ function renderModuleInspector(cfg, modules) {
             : "custom";
       const txt = tag ? `${p.label} (${tag})` : p.label;
       lbl.append(cb, document.createTextNode(txt));
-      checks.append(lbl);
+      chip.append(lbl);
+      if (
+        p.oauthSupported ||
+        providerCatalog?.oauthCapableIds?.includes(p.id)
+      ) {
+        chip.append(
+          button(hostInfo?.authenticated ? "Re-login" : "Sign in", () =>
+            run("login-on-host", { providerId: p.id }),
+          ),
+        );
+      }
+      checks.append(chip);
     }
 
     const customNote = known.some(
@@ -2021,6 +2071,13 @@ $("provBuiltinPick").onchange = () => {
   $("provBaseUrl").value = "";
   $("provModels").value = "";
   $("deleteProviderBtn").hidden = true;
+  updateHostOAuthRow(id, canOAuth);
+};
+
+$("provHostLoginBtn").onclick = () => {
+  const providerId = $("provId").value.trim().toLowerCase();
+  if (!providerId || index < 0) return;
+  run("login-on-host", { providerId });
 };
 
 function refreshModelsInspectorPreservingDraft() {

@@ -353,13 +353,13 @@
 
     <dialog id="providersDialog" class="wide-dialog">
       <div class="mod-prop-head">
-        <h3>Global Providers</h3>
+        <h3 id="providersDialogTitle">Providers</h3>
         <button type="button" id="closeProviders">Close</button>
       </div>
-      <small
-        >Global provider &amp; favorite-model catalog for autocomplete and
-        project configuration. Runtime credentials (OAuth tokens &amp; API keys)
-        live on each agent's own host machine.</small
+      <small id="providersDialogNote"
+        >Configure available providers &amp; favorite models for autocomplete.
+        OAuth sign-in runs directly on the selected instance's host (local or
+        SSH).</small
       >
       <div class="providers-layout">
         <div class="providers-list-col">
@@ -410,6 +410,17 @@
               id="provBaseUrl"
               placeholder="http://127.0.0.1:11434/v1"
           /></label>
+          <div id="provHostOAuthRow" class="oauth-box" hidden>
+            <div class="mod-prop-head">
+              <strong id="provHostOAuthTitle">Host OAuth</strong>
+              <span id="provHostOAuthPill" class="pill">OAuth</span>
+            </div>
+            <div class="row">
+              <button type="button" id="provHostLoginBtn" class="accent">
+                Sign in on host
+              </button>
+            </div>
+          </div>
           <label
             >Custom / favorite model IDs (one per line or comma-separated)<textarea
               id="provModels"
