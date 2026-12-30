@@ -1295,26 +1295,28 @@ function renderModuleInspector(cfg, modules) {
       button("⚙ Manage providers…", openProvidersDialog),
       button(
         "Save models",
-        () =>
-          saveConfigPatch((c) => {
-            const checked = [
-              ...inspector.querySelectorAll(
-                "input[data-provider-id]:checked",
-              ),
-            ].map((cb) => cb.dataset.providerId);
-            const defProv = $("modDefProvider").value;
-            if (defProv && !checked.includes(defProv)) checked.push(defProv);
-            if (!checked.length) checked.push("faux");
-            c.models = {
-              providers: checked,
-              default: {
-                provider: defProv || checked[0],
-                modelId: $("modDefModelId").value.trim() || "faux-1",
-              },
-              authFile:
-                $("modAuthFile")?.value.trim() || "./data/auth.json",
-            };
-          }, "Saved model settings to agent.config.json."),
+        () => {
+          const checked = [
+            ...inspector.querySelectorAll("input[data-provider-id]:checked"),
+          ].map((cb) => cb.dataset.providerId);
+          const defProv = $("modDefProvider").value;
+          const defModel = $("modDefModelId").value.trim() || "faux-1";
+          const authFile =
+            $("modAuthFile")?.value.trim() || "./data/auth.json";
+          if (defProv && !checked.includes(defProv)) checked.push(defProv);
+          if (!checked.length) checked.push("faux");
+          const finalProv = defProv || checked[0];
+          saveConfigPatch(
+            (c) => {
+              c.models = {
+                providers: checked,
+                default: { provider: finalProv, modelId: defModel },
+                authFile,
+              };
+            },
+            `Saved default ${finalProv}/${defModel} to agent.config.json (applies to new conversations after restart; use Live → Conversation Agent for existing ones).`,
+          );
+        },
         false,
         "accent",
       ),
@@ -1405,8 +1407,8 @@ function renderModuleInspector(cfg, modules) {
 
     grid.append(defPLbl, defMLbl);
     if (customNote)
-      inspector.append(head, checks, grid, authLbl, customNote, note);
-    else inspector.append(head, checks, grid, authLbl, note);
+      inspector.append(head, note, checks, grid, authLbl, customNote);
+    else inspector.append(head, note, checks, grid, authLbl);
     return;
   }
 
