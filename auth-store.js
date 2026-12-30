@@ -215,3 +215,57 @@ export class FileCredentialStore {
     });
   }
 }
+
+/**
+ * 0600 file store for per-app OAuth client credentials (e.g. Google AI Ultra),
+ * kept separate from auth.json so auth.json stays strictly pi-ai CredentialStore compatible.
+ */
+export class OAuthClientStore {
+  #store;
+
+  constructor(filePath) {
+    this.#store = new FileCredentialStore(filePath);
+  }
+
+  async read(providerId) {
+    const entry = await this.#store.read(providerId);
+    if (entry?.clientId && entry?.clientSecret) {
+      return {
+        clientId: String(entry.clientId),
+        clientSecret: String(entry.clientSecret),
+      };
+    }
+    return undefined;
+  }
+
+  async save(providerId, { clientId, clientSecret }) {
+    const id = String(clientId || "").trim();
+    const secret = String(clientSecret || "").trim();
+    if (!id || !secret) {
+      throw Error("Both Client ID and Client Secret are required.");
+    }
+    await this.#store.modify(providerId, async () => ({
+      type: "oauth_client",
+      clientId: id,
+      clientSecret: secret,
+    }));
+  }
+
+  async statusSummary() {
+    const list = await this.#store.list();
+    const out = {};
+    for (const { providerId } of list) {
+      const entry = await this.#store.read(providerId);
+      if (entry?.clientId && entry?.clientSecret) {
+        out[providerId] = {
+          configured: true,
+          clientIdHint:
+            entry.clientId.length > 14
+              ? entry.clientId.slice(0, 8) + "…" + entry.clientId.slice(-6)
+              : "configured",
+        };
+      }
+    }
+    return out;
+  }
+}

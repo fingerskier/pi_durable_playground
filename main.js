@@ -15,7 +15,7 @@ import {
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { FileCredentialStore } from "./auth-store.js";
+import { FileCredentialStore, OAuthClientStore } from "./auth-store.js";
 import {
   getBuiltinCatalog,
   loadProviders,
@@ -173,6 +173,9 @@ async function launch() {
   const providersFile = join(app.getPath("userData"), "providers.json");
   const authStore = new FileCredentialStore(
     join(app.getPath("userData"), "auth.json"),
+  );
+  const oauthClients = new OAuthClientStore(
+    join(app.getPath("userData"), "oauth-clients.json"),
   );
   const profiles = loadProfiles(file);
   let providers = loadProviders(providersFile);
@@ -459,11 +462,38 @@ async function launch() {
       throw Error("Invalid sender");
 
     async function safeAuthStatus() {
+      let authStatus = {};
+      let authError = "";
+      let oauthClientStatus = {};
       try {
-        return { authStatus: await authStore.statusSummary(), authError: "" };
+        authStatus = await authStore.statusSummary();
       } catch (e) {
-        return { authStatus: {}, authError: e.message || String(e) };
+        authError = e.message || String(e);
       }
+      try {
+        oauthClientStatus = await oauthClients.statusSummary();
+      } catch {}
+      if (
+        !oauthClientStatus["google-ai-ultra"] &&
+        process.env.GOOGLE_AI_ULTRA_CLIENT_ID &&
+        process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET
+      ) {
+        oauthClientStatus["google-ai-ultra"] = {
+          configured: true,
+          clientIdHint: "from env",
+        };
+      }
+      return { authStatus, authError, oauthClientStatus };
+    }
+
+    if (op === "save-oauth-client") {
+      const providerId = String(value?.providerId || "").trim().toLowerCase();
+      if (!providerId) throw Error("Missing providerId");
+      await oauthClients.save(providerId, {
+        clientId: value?.clientId,
+        clientSecret: value?.clientSecret,
+      });
+      return { ...(await safeAuthStatus()), authFile: authStore.filePath };
     }
 
     if (op === "providers-state") {
@@ -525,11 +555,19 @@ async function launch() {
       const models = createModels({ credentials: authStore });
       for (const p of builtinProviders()) models.setProvider(p);
       if (providerId === "google-ai-ultra") {
-        const clientId = process.env.GOOGLE_AI_ULTRA_CLIENT_ID || "";
-        const clientSecret = process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET || "";
+        let clientId = String(value?.clientId || "").trim();
+        let clientSecret = String(value?.clientSecret || "").trim();
+        if (clientId && clientSecret) {
+          await oauthClients.save(providerId, { clientId, clientSecret });
+        } else {
+          const stored = await oauthClients.read(providerId);
+          clientId = stored?.clientId || process.env.GOOGLE_AI_ULTRA_CLIENT_ID || "";
+          clientSecret =
+            stored?.clientSecret || process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET || "";
+        }
         if (!clientId || !clientSecret) {
           throw Error(
-            "Set GOOGLE_AI_ULTRA_CLIENT_ID and GOOGLE_AI_ULTRA_CLIENT_SECRET in your environment before signing into Google AI Ultra (Antigravity).",
+            "Enter your Google AI Ultra Client ID and Client Secret above (or set GOOGLE_AI_ULTRA_CLIENT_ID and GOOGLE_AI_ULTRA_CLIENT_SECRET).",
           );
         }
         models.setProvider(googleAiUltraProvider({ clientId, clientSecret }));
@@ -599,7 +637,7 @@ async function launch() {
         });
         publish(-1, { oauthEvent: null, oauthPrompt: null });
         return {
-          authStatus: await authStore.statusSummary(),
+          ...(await safeAuthStatus()),
           authFile: authStore.filePath,
         };
       } finally {

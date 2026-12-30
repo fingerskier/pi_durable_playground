@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FileCredentialStore } from "./auth-store.js";
+import { FileCredentialStore, OAuthClientStore } from "./auth-store.js";
 
 test("FileCredentialStore persists OAuth credentials with 0600 mode and never exposes secrets in statusSummary", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "auth-store-test-"));
@@ -47,4 +47,23 @@ test("FileCredentialStore persists OAuth credentials with 0600 mode and never ex
   symlinkSync(other, sym);
   const symStore = new FileCredentialStore(sym);
   await assert.rejects(symStore.read("anthropic"), /symlinked/);
+
+  // OAuthClientStore stores clientId/clientSecret 0600 and never leaks clientSecret in statusSummary.
+  const clientsFile = join(dir, "oauth-clients.json");
+  const clients = new OAuthClientStore(clientsFile);
+  await assert.rejects(
+    clients.save("google-ai-ultra", { clientId: "only-id", clientSecret: "" }),
+    /Both Client ID and Client Secret/,
+  );
+  await clients.save("google-ai-ultra", {
+    clientId: "1234567890.apps.googleusercontent.com",
+    clientSecret: "GOCSPX-top-secret-value",
+  });
+  assert.equal(statSync(clientsFile).mode & 0o777, 0o600);
+  const loadedClient = await clients.read("google-ai-ultra");
+  assert.equal(loadedClient.clientId, "1234567890.apps.googleusercontent.com");
+  assert.equal(loadedClient.clientSecret, "GOCSPX-top-secret-value");
+  const cSummary = await clients.statusSummary();
+  assert.equal(cSummary["google-ai-ultra"].configured, true);
+  assert.equal("clientSecret" in cSummary["google-ai-ultra"], false);
 });

@@ -411,6 +411,29 @@
               <span id="oauthStatusPill" class="pill">Not signed in</span>
             </div>
             <small id="oauthStoreNote"></small>
+            <div id="oauthClientFields" hidden>
+              <div class="row two-col">
+                <label
+                  >GOOGLE_AI_ULTRA_CLIENT_ID<input
+                    id="oauthClientId"
+                    autocomplete="off"
+                    placeholder="xxxx.apps.googleusercontent.com"
+                /></label>
+                <label
+                  >GOOGLE_AI_ULTRA_CLIENT_SECRET<input
+                    id="oauthClientSecret"
+                    type="password"
+                    autocomplete="off"
+                    placeholder="GOCSPX-…"
+                /></label>
+              </div>
+              <div class="row">
+                <small id="oauthClientHint"></small>
+                <button type="button" id="saveOAuthClientBtn">
+                  Save client keys
+                </button>
+              </div>
+            </div>
             <div class="row">
               <button type="button" id="oauthLoginBtn" class="accent">
                 Sign in with OAuth

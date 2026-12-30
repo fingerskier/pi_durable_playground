@@ -83,6 +83,7 @@ let profiles = [],
     modelsByProvider: {},
   },
   oauthStatus = {},
+  oauthClientStatus = {},
   studioAuthFile = "",
   oauthBusyProvider = null,
   activeOAuthEvent = null,
@@ -319,6 +320,14 @@ function updateOAuthBox(providerId, oauthSupported) {
     : "Sign in with OAuth";
   $("oauthCancelBtn").hidden = !busy;
   $("oauthLogoutBtn").hidden = !signedIn || busy;
+  const needsClient = providerId === "google-ai-ultra";
+  $("oauthClientFields").hidden = !needsClient;
+  if (needsClient) {
+    const cInfo = oauthClientStatus?.[providerId];
+    $("oauthClientHint").textContent = cInfo?.configured
+      ? `Client keys saved (${cInfo.clientIdHint}, 0600)`
+      : "Stored locally in oauth-clients.json (0600)";
+  }
   renderOAuthInteractive(providerId);
 }
 
@@ -2064,18 +2073,56 @@ $("provBuiltinPick").onchange = () => {
   updateOAuthBox(id, canOAuth);
 };
 
+$("saveOAuthClientBtn").onclick = async () => {
+  const providerId = $("provId").value.trim().toLowerCase();
+  if (!providerId) return;
+  $("provError").hidden = true;
+  $("provFeedback").hidden = true;
+  try {
+    const res = await pi.send(0, "save-oauth-client", {
+      providerId,
+      clientId: $("oauthClientId").value.trim(),
+      clientSecret: $("oauthClientSecret").value.trim(),
+    });
+    oauthClientStatus = res.oauthClientStatus || oauthClientStatus;
+    $("oauthClientId").value = "";
+    $("oauthClientSecret").value = "";
+    updateOAuthBox(providerId, true);
+    $("provFeedback").textContent = `Saved OAuth client keys for ${providerId}.`;
+    $("provFeedback").hidden = false;
+  } catch (err) {
+    $("provError").textContent = err.message;
+    $("provError").hidden = false;
+  }
+};
+
 $("oauthLoginBtn").onclick = async () => {
   const providerId = $("provId").value.trim().toLowerCase();
   if (!providerId) return;
   $("provError").hidden = true;
+  $("provFeedback").hidden = true;
   oauthBusyProvider = providerId;
   activeOAuthEvent = null;
   activeOAuthPrompt = null;
   updateOAuthBox(providerId, true);
   try {
-    const res = await pi.send(0, "oauth-login", { providerId });
+    const payload = { providerId };
+    if (providerId === "google-ai-ultra") {
+      const cid = $("oauthClientId").value.trim();
+      const csec = $("oauthClientSecret").value.trim();
+      if (cid && csec) {
+        payload.clientId = cid;
+        payload.clientSecret = csec;
+      }
+    }
+    const res = await pi.send(0, "oauth-login", payload);
     oauthStatus = res.authStatus;
+    oauthClientStatus = res.oauthClientStatus || oauthClientStatus;
     studioAuthFile = res.authFile || studioAuthFile;
+    if (providerId === "google-ai-ultra") {
+      $("oauthClientId").value = "";
+      $("oauthClientSecret").value = "";
+    }
     activeOAuthEvent = {
       providerId,
       type: "progress",
@@ -2386,6 +2433,7 @@ const [provRes, initialProfiles] = await Promise.all([
 globalProviders = provRes.providers;
 providerCatalog = provRes.catalog;
 oauthStatus = provRes.authStatus || {};
+oauthClientStatus = provRes.oauthClientStatus || {};
 studioAuthFile = provRes.authFile || "";
 profiles = initialProfiles;
 index = profiles.length ? 0 : -1;
