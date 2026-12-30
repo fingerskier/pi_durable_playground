@@ -1,17 +1,291 @@
+import { randomBytes } from "node:crypto";
 import {
+  closeSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
+export const DEFAULT_AGENT_CONFIG = {
+  storage: {
+    kind: "sqlite",
+    path: "./data/state.sqlite",
+  },
+  transport: {
+    mode: "socket",
+    socketPath: "./data/playground.sock",
+    host: "127.0.0.1",
+    port: 4123,
+  },
+  models: {
+    default: { provider: "faux", modelId: "faux-1" },
+    providers: ["faux", "openai"],
+  },
+  settings: {
+    toolExecution: "parallel",
+    steeringMode: "one-at-a-time",
+    followUpMode: "one-at-a-time",
+    afterFailedRun: "keep",
+    restartLimit: 5,
+    compaction: { enabled: true },
+  },
+  prompt: "You are a concise, helpful Pi.Durable agent.",
+  extensions: {
+    disabled: [],
+  },
+};
+
+export function normalizeAgentConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const storageKind =
+    src.storage?.kind === "memory" ? "memory" : "sqlite";
+  const storagePath =
+    typeof src.storage?.path === "string" && src.storage.path.trim()
+      ? src.storage.path.trim()
+      : DEFAULT_AGENT_CONFIG.storage.path;
+
+  const transportMode = ["socket", "tcp", "stdio"].includes(src.transport?.mode)
+    ? src.transport.mode
+    : "socket";
+  const socketPath =
+    typeof src.transport?.socketPath === "string" &&
+    src.transport.socketPath.trim()
+      ? src.transport.socketPath.trim()
+      : DEFAULT_AGENT_CONFIG.transport.socketPath;
+  const tcpHost =
+    typeof src.transport?.host === "string" && src.transport.host.trim()
+      ? src.transport.host.trim()
+      : "127.0.0.1";
+  const rawPort = Number(src.transport?.port);
+  const tcpPort =
+    Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535
+      ? rawPort
+      : 4123;
+
+  const providers = Array.isArray(src.models?.providers)
+    ? [...new Set(src.models.providers.filter((p) => ["faux", "openai"].includes(p)))]
+    : ["faux", "openai"];
+  if (!providers.length) providers.push("faux");
+  const defaultProvider =
+    typeof src.models?.default?.provider === "string" &&
+    src.models.default.provider.trim()
+      ? src.models.default.provider.trim()
+      : providers[0];
+  const defaultModelId =
+    typeof src.models?.default?.modelId === "string" &&
+    src.models.default.modelId.trim()
+      ? src.models.default.modelId.trim()
+      : defaultProvider === "faux"
+        ? "faux-1"
+        : "gpt-4o-mini";
+
+  const s = src.settings && typeof src.settings === "object" ? src.settings : {};
+  const rawRestartLimit = Number(s.restartLimit);
+  const settings = {
+    toolExecution:
+      s.toolExecution === "sequential" ? "sequential" : "parallel",
+    steeringMode: s.steeringMode === "all" ? "all" : "one-at-a-time",
+    followUpMode: s.followUpMode === "all" ? "all" : "one-at-a-time",
+    afterFailedRun: ["keep", "continue", "withdraw"].includes(s.afterFailedRun)
+      ? s.afterFailedRun
+      : "keep",
+    restartLimit:
+      Number.isInteger(rawRestartLimit) && rawRestartLimit >= 1
+        ? rawRestartLimit
+        : 5,
+    compaction: {
+      enabled:
+        typeof s.compaction?.enabled === "boolean"
+          ? s.compaction.enabled
+          : true,
+    },
+  };
+
+  const prompt =
+    typeof src.prompt === "string" ? src.prompt : DEFAULT_AGENT_CONFIG.prompt;
+
+  const disabled = Array.isArray(src.extensions?.disabled)
+    ? [
+        ...new Set(
+          src.extensions.disabled.filter(
+            (name) =>
+              typeof name === "string" &&
+              name.length > 0 &&
+              !name.includes("/") &&
+              !name.includes("\\") &&
+              name !== "." &&
+              name !== "..",
+          ),
+        ),
+      ]
+    : [];
+
+  return {
+    storage: { kind: storageKind, path: storagePath },
+    transport: {
+      mode: transportMode,
+      socketPath,
+      host: tcpHost,
+      port: tcpPort,
+    },
+    models: {
+      default: { provider: defaultProvider, modelId: defaultModelId },
+      providers,
+    },
+    settings,
+    prompt,
+    extensions: { disabled },
+  };
+}
+
+export function saveAgentConfig(dir, rawConfig) {
+  if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw Error("Project directory not found: " + (dir || "(empty)"));
+  }
+  const resolvedDir = resolve(dir);
+  const configPath = join(resolvedDir, "agent.config.json");
+  let existing = {};
+  try {
+    const st = lstatSync(configPath);
+    if (st.isSymbolicLink()) {
+      throw Error("Refusing to overwrite symlinked agent.config.json");
+    }
+    if (st.isFile()) {
+      const parsed = JSON.parse(readFileSync(configPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existing = parsed;
+      }
+    }
+  } catch (e) {
+    if (e.code !== "ENOENT") {
+      if (e instanceof SyntaxError) {
+        throw Error(
+          "Existing agent.config.json is invalid JSON; fix it in Pi CLI before saving.",
+        );
+      }
+      throw e;
+    }
+  }
+  const normalized = normalizeAgentConfig(rawConfig);
+  const merged = { ...existing, ...normalized };
+  const tmpPath = join(
+    resolvedDir,
+    `.agent.config.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = openSync(tmpPath, flags, 0o600);
+    writeFileSync(fd, JSON.stringify(merged, null, 2) + "\n", "utf8");
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmpPath, configPath);
+  } catch (e) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+    try {
+      unlinkSync(tmpPath);
+    } catch {}
+    throw e;
+  }
+  return merged;
+}
+
+function parseModuleHints(source) {
+  const extMatch = /defineExtension\s*\(\s*\{[\s\S]*?name\s*:\s*["'`]([^"'`]+)["'`]/.exec(
+    source,
+  );
+  const tools = [];
+  for (const m of source.matchAll(
+    /defineTool\s*\(\s*\{[\s\S]*?name\s*:\s*["'`]([^"'`]+)["'`]/g,
+  )) {
+    tools.push(m[1]);
+  }
+  const sections = [];
+  for (const m of source.matchAll(/section\s*\(\s*["'`]([^"'`]+)["'`]/g)) {
+    sections.push(m[1]);
+  }
+  const tasks = [];
+  for (const m of source.matchAll(
+    /defineTask\s*\(\s*\{[\s\S]*?name\s*:\s*["'`]([^"'`]+)["'`]/g,
+  )) {
+    tasks.push(m[1]);
+  }
+  const hasHooks = /\bhook\s*\(/.test(source);
+  return {
+    extensionName: extMatch ? extMatch[1] : null,
+    tools: [...new Set(tools)],
+    sections: [...new Set(sections)],
+    tasks: [...new Set(tasks)],
+    hasHooks,
+  };
+}
+
+function scanExtensionModules(dir, disabledList = []) {
+  const extDir = join(dir, "extensions");
+  if (!existsSync(extDir)) return [];
+  const disabled = new Set(disabledList);
+  let entries;
+  try {
+    entries = readdirSync(extDir).sort();
+  } catch {
+    return [];
+  }
+  const modules = [];
+  for (const file of entries) {
+    if (!/\.(js|mjs|cjs|ts|mts)$/.test(file)) continue;
+    const fullPath = join(extDir, file);
+    let st;
+    try {
+      st = lstatSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    let hints = {
+      extensionName: null,
+      tools: [],
+      sections: [],
+      tasks: [],
+      hasHooks: false,
+    };
+    if (st.size <= 65536) {
+      try {
+        hints = parseModuleHints(readFileSync(fullPath, "utf8"));
+      } catch {}
+    }
+    const autoLoaded = /\.(js|mjs)$/.test(file);
+    modules.push({
+      file,
+      relPath: "extensions/" + file,
+      autoLoaded,
+      enabled: autoLoaded && !disabled.has(file),
+      ...hints,
+    });
+  }
+  return modules;
+}
+
 /**
  * Scaffold a standalone external Pi.Durable Node.js project directory
+ * driven by agent.config.json + auto-loaded extensions/*.js modules,
  * wired with both daemon-socket mode (default) and managed stdio mode (--stdio).
  */
 export function scaffoldProject(targetDir, options = {}) {
@@ -25,6 +299,7 @@ export function scaffoldProject(targetDir, options = {}) {
 
   const plannedFiles = [
     join(dir, "package.json"),
+    join(dir, "agent.config.json"),
     join(dir, "bridge.js"),
     join(dir, "extensions", "lab.js"),
     join(dir, "index.js"),
@@ -45,7 +320,6 @@ export function scaffoldProject(targetDir, options = {}) {
   mkdirSync(join(dir, "data"), { recursive: true });
 
   const pkgPath = join(dir, "package.json");
-
   const playgroundPkg = JSON.parse(
     readFileSync(join(import.meta.dirname, "package.json"), "utf8"),
   );
@@ -69,6 +343,12 @@ export function scaffoldProject(targetDir, options = {}) {
   };
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
 
+  const agentConfig = normalizeAgentConfig(options.agentConfig);
+  writeFileSync(
+    join(dir, "agent.config.json"),
+    JSON.stringify(agentConfig, null, 2) + "\n",
+  );
+
   copyFileSync(
     join(import.meta.dirname, "bridge.js"),
     join(dir, "bridge.js"),
@@ -81,7 +361,6 @@ export function scaffoldProject(targetDir, options = {}) {
   configure,
   defineExtension,
   defineTool,
-  section,
 } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 
@@ -136,13 +415,8 @@ export const delegate = defineTool({
   },
 });
 
-export const labExtension = defineExtension({
+export default defineExtension({
   name: "lab",
-  sections: [
-    section("preamble", () => "You are a concise, helpful Pi.Durable agent.", {
-      tag: false,
-    }),
-  ],
   tools: [delay, delegate],
 });
 `,
@@ -158,48 +432,97 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { Harness, createRegistry } from "@earendil-works/pi-durable";
+import {
+  Harness,
+  MemoryStorage,
+  createRegistry,
+  defineExtension,
+  section,
+} from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { serveSocket, serveStdio } from "./bridge.js";
-import { labExtension } from "./extensions/lab.js";
 
-const dataDir = join(import.meta.dirname, "data");
-mkdirSync(dataDir, { recursive: true });
-const dbPath = join(dataDir, "state.sqlite");
-const socketPath = join(dataDir, "playground.sock");
+const rootDir = import.meta.dirname;
+const configPath = join(rootDir, "agent.config.json");
+const config = existsSync(configPath)
+  ? JSON.parse(readFileSync(configPath, "utf8"))
+  : {};
+
+const storageKind = config.storage?.kind === "memory" ? "memory" : "sqlite";
+const dbPath = resolve(rootDir, config.storage?.path || "./data/state.sqlite");
+if (storageKind === "sqlite") mkdirSync(dirname(dbPath), { recursive: true });
 
 const models = createModels();
-const faux = fauxProvider({ tokensPerSecond: 35 });
-function reply({ messages }) {
-  faux.appendResponses([reply]);
-  const last = messages.at(-1);
-  const body =
-    typeof last.content === "string"
-      ? last.content
-      : last.content?.map((x) => x.text).join(" ");
-  if (last.role === "user" && body === "/wait")
-    return fauxAssistantMessage(fauxToolCall("delay", {}), {
-      stopReason: "toolUse",
-    });
-  if (last.role === "user" && body?.startsWith("/delegate "))
-    return fauxAssistantMessage(
-      fauxToolCall("delegate", { task: body.slice(10) }),
-      { stopReason: "toolUse" },
-    );
-  return fauxAssistantMessage("Offline echo · " + body);
+const enabledProviders = new Set(config.models?.providers || ["faux", "openai"]);
+if (enabledProviders.has("faux")) {
+  const faux = fauxProvider({ tokensPerSecond: 35 });
+  function reply({ messages }) {
+    faux.appendResponses([reply]);
+    const last = messages.at(-1);
+    const body =
+      typeof last.content === "string"
+        ? last.content
+        : last.content?.map((x) => x.text).join(" ");
+    if (last.role === "user" && body === "/wait")
+      return fauxAssistantMessage(fauxToolCall("delay", {}), {
+        stopReason: "toolUse",
+      });
+    if (last.role === "user" && body?.startsWith("/delegate "))
+      return fauxAssistantMessage(
+        fauxToolCall("delegate", { task: body.slice(10) }),
+        { stopReason: "toolUse" },
+      );
+    return fauxAssistantMessage("Offline echo · " + body);
+  }
+  faux.setResponses([reply]);
+  models.setProvider(faux.provider);
 }
-faux.setResponses([reply]);
-models.setProvider(faux.provider);
-models.setProvider(openaiProvider());
+if (enabledProviders.has("openai")) {
+  models.setProvider(openaiProvider());
+}
 
 const registry = createRegistry();
-registry.install(labExtension);
+registry.install(
+  defineExtension({
+    name: "preamble",
+    sections: [
+      section(
+        "preamble",
+        () => config.prompt || "You are a concise, helpful Pi.Durable agent.",
+        { tag: false },
+      ),
+    ],
+  }),
+);
+
+// Auto-load every enabled extension module in ./extensions/*.js|mjs
+const extDir = join(rootDir, "extensions");
+const disabled = new Set(config.extensions?.disabled || []);
+if (existsSync(extDir)) {
+  for (const file of readdirSync(extDir).sort()) {
+    if (!/\\.(js|mjs)$/.test(file) || disabled.has(file)) continue;
+    const mod = await import(pathToFileURL(join(extDir, file)).href);
+    const exported = mod.default ?? mod.extension;
+    const ext = typeof exported === "function" ? await exported(config) : exported;
+    if (ext) registry.install(ext);
+  }
+}
+
+const storage =
+  storageKind === "memory"
+    ? new MemoryStorage()
+    : await openNodeSqliteStorage(dbPath);
 
 const harness = await Harness.open(
-  await openNodeSqliteStorage(dbPath),
-  { models: () => models, registry },
+  storage,
+  {
+    models: () => models,
+    registry,
+    settings: () => config.settings,
+  },
   ctx,
 );
 harness.resume();
@@ -207,15 +530,32 @@ harness.resume();
 const bridgeOptions = {
   registry,
   models: () => models,
-  defaultAgent: { model: { provider: "faux", modelId: "faux-1" }, maxTurns: 6 },
-  info: { projectDir: import.meta.dirname, dbPath },
+  defaultAgent: {
+    model: config.models?.default || { provider: "faux", modelId: "faux-1" },
+    maxTurns: 6,
+  },
+  info: { projectDir: rootDir, dbPath: storageKind === "sqlite" ? dbPath : ":memory:" },
 };
 
-if (process.argv.includes("--stdio")) {
+if (process.argv.includes("--stdio") || config.transport?.mode === "stdio") {
   await serveStdio(harness, bridgeOptions);
 } else {
-  const srv = await serveSocket(harness, { socketPath, ...bridgeOptions });
-  console.log("Pi.Durable daemon listening on", socketPath);
+  const transport = config.transport || {};
+  const listenOpts =
+    transport.mode === "tcp"
+      ? { host: transport.host || "127.0.0.1", port: Number(transport.port) || 4123 }
+      : {
+          socketPath: resolve(
+            rootDir,
+            transport.socketPath || "./data/playground.sock",
+          ),
+        };
+  if (listenOpts.socketPath) mkdirSync(dirname(listenOpts.socketPath), { recursive: true });
+  const srv = await serveSocket(harness, { ...listenOpts, ...bridgeOptions });
+  console.log(
+    "Pi.Durable daemon listening on",
+    listenOpts.socketPath || listenOpts.host + ":" + listenOpts.port,
+  );
   const shutdown = async () => {
     await srv.close();
     await harness.close(ctx);
@@ -231,30 +571,22 @@ if (process.argv.includes("--stdio")) {
     join(dir, "README.md"),
     `# ${slug}
 
-Standalone Pi.Durable Node.js instance scaffolded by Pi Durable Playground.
+Standalone Pi.Durable Node.js instance scaffolded by Pi Durable Studio.
 
-## Setup
+## Structure
+
+- \`agent.config.json\` — Declarative instance properties (storage, transport, models, harness settings, system prompt, enabled/disabled extensions). Editable visually in Studio.
+- \`extensions/*.js\` — Auto-loaded Pi.Durable extension modules. Add or edit modules directly or via **Edit in Pi CLI**.
+- \`index.js\` — Boots the Harness from \`agent.config.json\` and \`extensions/\`.
+- \`bridge.js\` — NDJSON stdio & daemon socket bridge for Pi Durable Studio.
+
+## Setup & Run
 
 \`\`\`sh
 npm install
+npm start       # Daemon mode (socket/TCP per agent.config.json)
+npm run stdio   # Managed stdio mode
 \`\`\`
-
-## Run
-
-- **Daemon mode (Unix socket, attach/detach from Playground):**
-  \`\`\`sh
-  npm start
-  \`\`\`
-  Socket: \`./data/playground.sock\`
-
-- **Managed stdio mode (launched directly by Playground):**
-  \`\`\`sh
-  npm run stdio
-  \`\`\`
-
-## Customize
-
-Edit \`extensions/lab.js\` or \`index.js\` directly—or click **Edit in Pi CLI** in Pi Durable Playground to open a coding agent in this directory.
 `,
   );
 
@@ -269,6 +601,7 @@ Edit \`extensions/lab.js\` or \`index.js\` directly—or click **Edit in Pi CLI*
 
 /**
  * Inspect a local external Pi.Durable project directory without executing it.
+ * Discovers package.json, agent.config.json, extensions/* modules, and data files.
  */
 export function inspectProjectDir(dir) {
   if (!dir || !existsSync(dir)) return { exists: false, dir };
@@ -287,6 +620,39 @@ export function inspectProjectDir(dir) {
       pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
     } catch {}
   }
+
+  let hasAgentConfig = false;
+  let agentConfig = null;
+  let agentConfigError = null;
+  const agentConfigPath = join(dir, "agent.config.json");
+  if (existsSync(agentConfigPath)) {
+    hasAgentConfig = true;
+    try {
+      const parsed = JSON.parse(readFileSync(agentConfigPath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw Error("agent.config.json must be a JSON object");
+      }
+      agentConfig = normalizeAgentConfig(parsed);
+    } catch (e) {
+      agentConfigError = e.message || "Invalid JSON in agent.config.json";
+    }
+  }
+
+  let usesAgentConfig = false;
+  const indexPath = join(dir, "index.js");
+  if (existsSync(indexPath)) {
+    try {
+      usesAgentConfig = readFileSync(indexPath, "utf8").includes(
+        "agent.config.json",
+      );
+    } catch {}
+  }
+
+  const modules = scanExtensionModules(
+    dir,
+    agentConfig?.extensions?.disabled || [],
+  );
+
   const deps = { ...(pkg?.dependencies || {}), ...(pkg?.devDependencies || {}) };
   const sqliteFiles = [];
   const socketFiles = [];
@@ -310,6 +676,11 @@ export function inspectProjectDir(dir) {
     piDurableVersion: deps["@earendil-works/pi-durable"] || null,
     hasNodeModules: existsSync(join(dir, "node_modules")),
     scripts: pkg?.scripts ? Object.keys(pkg.scripts) : [],
+    hasAgentConfig,
+    agentConfig,
+    agentConfigError,
+    usesAgentConfig,
+    modules,
     sqliteFiles,
     socketFiles,
   };

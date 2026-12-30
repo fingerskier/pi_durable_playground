@@ -287,10 +287,12 @@ textarea {
   min-height: 0;
 }
 #convView[hidden],
-#graphView[hidden] {
+#graphView[hidden],
+#moduleView[hidden] {
   display: none;
 }
-#graphView {
+#graphView,
+#moduleView {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -318,13 +320,67 @@ textarea {
   background-image: radial-gradient(#27303b 1px, transparent 1px);
   background-size: 20px 20px;
 }
-#graphEdges {
+#graphEdges,
+#moduleEdges {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
   overflow: visible;
+}
+.module-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(190px, 1fr) minmax(210px, 1fr) minmax(220px, 1.15fr);
+  gap: 38px;
+  padding: 20px;
+  border: 1px solid #262d36;
+  border-radius: 14px;
+  background-color: #13171d;
+  background-image: radial-gradient(#27303b 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.mod-hub-col {
+  justify-content: center;
+}
+.module-inspector {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid #2c3540;
+  border-radius: 12px;
+  background: #171c22;
+  max-height: 275px;
+  overflow: auto;
+}
+.mod-prop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px 14px;
+  margin-top: 8px;
+}
+.mod-prop-grid label {
+  margin: 0;
+}
+.mod-prop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.mod-prop-head strong {
+  font-size: 14px;
+}
+.node-card.dashed {
+  border-style: dashed;
+  background: #151a20;
+}
+.node-card.disabled-mod {
+  opacity: 0.62;
 }
 .graph-col {
   position: relative;

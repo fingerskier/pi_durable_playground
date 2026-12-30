@@ -42,7 +42,8 @@
         </section>
         <div class="row">
           <div class="segmented" id="modeSwitch">
-            <button id="modeGraph" class="active">Graph</button>
+            <button id="modeGraph" class="active">Fleet</button>
+            <button id="modeModules">Modules</button>
             <button id="modeConv">Conversation</button>
           </div>
           <button id="piCliBtn" title="Open Pi CLI in project directory" hidden>
@@ -67,6 +68,24 @@
           <div class="graph-col" id="graphInstances"></div>
           <div class="graph-col" id="graphDetails"></div>
         </div>
+      </section>
+      <section id="moduleView" hidden>
+        <div class="graph-toolbar">
+          <small id="moduleSummary"></small>
+          <div class="row">
+            <button id="moduleRefresh">↻ Refresh</button>
+            <button id="moduleNewExt" class="accent">
+              ＋ New extension in Pi CLI
+            </button>
+          </div>
+        </div>
+        <div class="module-stage" id="moduleStage">
+          <svg id="moduleEdges" aria-hidden="true"></svg>
+          <div class="graph-col" id="modInfra"></div>
+          <div class="graph-col mod-hub-col" id="modHub"></div>
+          <div class="graph-col" id="modExts"></div>
+        </div>
+        <div id="moduleInspector" class="module-inspector"></div>
       </section>
       <section id="convView" hidden>
         <div id="log"></div>

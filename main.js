@@ -10,7 +10,11 @@ import {
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { inspectProjectDir, scaffoldProject } from "./scaffold.js";
+import {
+  inspectProjectDir,
+  saveAgentConfig,
+  scaffoldProject,
+} from "./scaffold.js";
 
 const VALID_MODES = new Set(["stdio", "daemon", "observe"]);
 const validName = (name) =>
@@ -261,7 +265,7 @@ async function launch() {
       !config.host && config.projectDir
         ? watchProject(config.projectDir, () => {
             entry.codeChanged = true;
-            emit({ codeChanged: true });
+            emit({ codeChanged: true, projectChangedAt: Date.now() });
           })
         : null;
     entry.watcher = watcher;
@@ -486,6 +490,23 @@ async function launch() {
     if (op === "inspect-project") {
       const dir = String(value?.dir || "").trim();
       return inspectProjectDir(dir);
+    }
+
+    if (op === "save-agent-config") {
+      const profile = getProfile(index);
+      if (profile.host)
+        throw Error(
+          "Direct agent.config.json editing is local-only; use Edit in Pi CLI for remote SSH projects.",
+        );
+      if (!profile.projectDir)
+        throw Error("Set a local project directory first.");
+      const saved = saveAgentConfig(profile.projectDir, value);
+      const running = live.get(profile);
+      if (running) {
+        running.codeChanged = true;
+        publish(index, { codeChanged: true, projectChangedAt: Date.now() });
+      }
+      return { config: saved, project: inspectProjectDir(profile.projectDir) };
     }
 
     if (op === "scaffold") {

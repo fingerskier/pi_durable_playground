@@ -78,6 +78,9 @@ let profiles = await pi.send(0, "profiles"),
   index = profiles.length ? 0 : -1,
   states = [],
   viewMode = "graph",
+  selectedModNode = "harness",
+  selectedModKey = "",
+  configSaveQueue = Promise.resolve(),
   selectedConv = "",
   selectedAgent = "",
   selectedRegistry = "",
@@ -105,6 +108,8 @@ const run = (op, value) => runFor(index, op, value);
 
 function selectInstance(i) {
   index = i;
+  selectedModNode = "harness";
+  selectedModKey = "";
   selectedConv = "";
   selectedAgent = "";
   selectedRegistry = "";
@@ -120,10 +125,16 @@ function selectInstance(i) {
 function setViewMode(mode) {
   viewMode = mode;
   $("modeGraph").classList.toggle("active", mode === "graph");
+  $("modeModules").classList.toggle("active", mode === "modules");
   $("modeConv").classList.toggle("active", mode === "conversation");
   $("graphView").hidden = mode !== "graph";
+  $("moduleView").hidden = mode !== "modules";
   $("convView").hidden = mode !== "conversation";
-  if (mode === "graph") scheduleEdges();
+  if (mode === "graph") {
+    renderGraph();
+  } else if (mode === "modules") {
+    renderModuleGraph();
+  }
 }
 
 function syncModeFields(prefix, mode) {
@@ -164,6 +175,9 @@ pi.listen((i, data) => {
   }
   if (i === index) {
     if (data.error !== undefined || activeResult) error(state().error);
+    if (data.projectChangedAt) {
+      inspectedDir = "";
+    }
     render();
   } else {
     sidebar();
@@ -434,6 +448,13 @@ function renderGraph() {
     }
     if (active.projectDir || active.dbPath) {
       actions.append(
+        button("Modules", (e) => {
+          e.stopPropagation();
+          selectInstance(i);
+          setViewMode("modules");
+        }),
+      );
+      actions.append(
         button("Pi CLI", (e) => {
           e.stopPropagation();
           selectInstance(i);
@@ -523,6 +544,711 @@ function renderGraph() {
   scheduleEdges();
 }
 
+let modEdgeFrame = 0;
+function scheduleModuleEdges() {
+  cancelAnimationFrame(modEdgeFrame);
+  modEdgeFrame = requestAnimationFrame(drawModuleEdges);
+}
+
+function drawModuleEdges() {
+  const svg = $("moduleEdges");
+  const stage = $("moduleStage");
+  if (!svg || !stage || $("moduleView").hidden) return;
+  svg.replaceChildren();
+  const hub = stage.querySelector('[data-mod-id="harness"]');
+  if (!hub) return;
+  const stageRect = stage.getBoundingClientRect();
+  const hubRect = hub.getBoundingClientRect();
+  const hubLeftX = hubRect.left - stageRect.left + stage.scrollLeft;
+  const hubRightX = hubRect.right - stageRect.left + stage.scrollLeft;
+  const hubMidY =
+    hubRect.top + hubRect.height / 2 - stageRect.top + stage.scrollTop;
+  const ns = "http://www.w3.org/2000/svg";
+
+  const drawCurve = (x1, y1, x2, y2, active, dashed) => {
+    const dx = Math.max(22, Math.abs(x2 - x1) * 0.45);
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute(
+      "d",
+      `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
+    );
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", active ? "#72cca5" : "#3a4959");
+    path.setAttribute("stroke-width", active ? "2" : "1.5");
+    if (dashed) path.setAttribute("stroke-dasharray", "4 4");
+    svg.append(path);
+  };
+
+  for (const node of $("modInfra").querySelectorAll(".node-card[data-mod-id]")) {
+    const r = node.getBoundingClientRect();
+    const x1 = r.right - stageRect.left + stage.scrollLeft;
+    const y1 = r.top + r.height / 2 - stageRect.top + stage.scrollTop;
+    drawCurve(x1, y1, hubLeftX, hubMidY, node.classList.contains("selected"), false);
+  }
+  for (const node of $("modExts").querySelectorAll(".node-card[data-mod-id]")) {
+    const r = node.getBoundingClientRect();
+    const x2 = r.left - stageRect.left + stage.scrollLeft;
+    const y2 = r.top + r.height / 2 - stageRect.top + stage.scrollTop;
+    drawCurve(
+      hubRightX,
+      hubMidY,
+      x2,
+      y2,
+      node.classList.contains("selected"),
+      node.classList.contains("disabled-mod"),
+    );
+  }
+}
+
+function saveConfigPatch(patchFn, feedbackMsg) {
+  const target = index;
+  if (target < 0) return Promise.resolve();
+  configSaveQueue = configSaveQueue.then(async () => {
+    const base = structuredClone(
+      projectMeta?.agentConfig || {
+        storage: { kind: "sqlite", path: "./data/state.sqlite" },
+        transport: {
+          mode: "socket",
+          socketPath: "./data/playground.sock",
+          host: "127.0.0.1",
+          port: 4123,
+        },
+        models: {
+          default: { provider: "faux", modelId: "faux-1" },
+          providers: ["faux", "openai"],
+        },
+        settings: {
+          toolExecution: "parallel",
+          steeringMode: "one-at-a-time",
+          followUpMode: "one-at-a-time",
+          afterFailedRun: "keep",
+          restartLimit: 5,
+          compaction: { enabled: true },
+        },
+        prompt: "You are a concise, helpful Pi.Durable agent.",
+        extensions: { disabled: [] },
+      },
+    );
+    patchFn(base);
+    const res = await runFor(target, "save-agent-config", base);
+    if (res?.project && profiles[index]?.projectDir === res.project.dir) {
+      projectMeta = res.project;
+      inspectedDir = res.project.dir;
+      selectedModKey = "";
+      renderModuleGraph();
+      if (feedbackMsg) {
+        const note = $("modSaveNote");
+        if (note) {
+          note.textContent = feedbackMsg;
+          note.hidden = false;
+        }
+      }
+    }
+  });
+  return configSaveQueue;
+}
+
+function renderModuleGraph(force = false) {
+  const profile = profiles[index];
+  const modKey = [
+    index,
+    selectedModNode,
+    profile?.host || "",
+    profile?.projectDir || "",
+    projectMeta?.dir || "",
+    projectMeta?.hasAgentConfig || false,
+    projectMeta?.usesAgentConfig || false,
+    projectMeta?.agentConfigError || "",
+    json(projectMeta?.agentConfig),
+    json(projectMeta?.modules),
+  ].join(":");
+  if (!force && selectedModKey === modKey) {
+    scheduleModuleEdges();
+    return;
+  }
+  selectedModKey = modKey;
+
+  const infraCol = $("modInfra");
+  const hubCol = $("modHub");
+  const extsCol = $("modExts");
+  const inspector = $("moduleInspector");
+
+  if (!profile) {
+    $("moduleSummary").textContent = "Select an instance to view its module graph";
+    infraCol.replaceChildren();
+    hubCol.replaceChildren();
+    extsCol.replaceChildren();
+    inspector.replaceChildren(
+      el("small", "Add or scaffold an external Pi.Durable project first."),
+    );
+    return;
+  }
+
+  if (profile.host) {
+    $("moduleSummary").textContent = `${profile.name} · Remote SSH (${profile.host})`;
+    infraCol.replaceChildren();
+    hubCol.replaceChildren(
+      (() => {
+        const c = el("div", "", "node-card");
+        c.append(
+          el("strong", "Remote SSH project"),
+          el(
+            "small",
+            "Local filesystem module scanning is disabled for remote hosts. Use Pi CLI over SSH to inspect and edit modules.",
+          ),
+        );
+        const actions = el("div", "", "node-actions");
+        actions.append(
+          button("Open in Pi CLI (SSH)", () => run("open-terminal", {}), false, "accent"),
+        );
+        c.append(actions);
+        return c;
+      })(),
+    );
+    extsCol.replaceChildren();
+    inspector.replaceChildren(
+      el("small", `${profile.host}:${profile.projectDir || profile.endpoint}`),
+    );
+    scheduleModuleEdges();
+    return;
+  }
+
+  if (!profile.projectDir) {
+    $("moduleSummary").textContent = `${profile.name} · No project directory configured`;
+    infraCol.replaceChildren();
+    hubCol.replaceChildren(
+      (() => {
+        const c = el("div", "", "node-card");
+        c.append(
+          el("strong", "No local project directory"),
+          el(
+            "small",
+            "Set a Project Directory in the Instance tab to inspect modules and agent.config.json.",
+          ),
+        );
+        return c;
+      })(),
+    );
+    extsCol.replaceChildren();
+    inspector.replaceChildren(el("small", "Configure a local project directory first."));
+    scheduleModuleEdges();
+    return;
+  }
+
+  if (!projectMeta || projectMeta.dir !== profile.projectDir) {
+    $("moduleSummary").textContent = `${profile.name} · Scanning ${profile.projectDir}…`;
+    infraCol.replaceChildren();
+    hubCol.replaceChildren();
+    extsCol.replaceChildren();
+    inspector.replaceChildren(el("small", "Scanning project directory…"));
+    return;
+  }
+
+  const cfg = projectMeta.agentConfig;
+  const modules = projectMeta.modules || [];
+  $("moduleSummary").textContent =
+    `${profile.name} · ${projectMeta.dir} · ${modules.length} extension module${modules.length === 1 ? "" : "s"}${projectMeta.hasAgentConfig ? " · agent.config.json" : " · no agent.config.json"}`;
+
+  const makeCard = (id, title, pillText, pillCls, lines, extraCls = "") => {
+    const card = el(
+      "div",
+      "",
+      ["node-card", selectedModNode === id ? "selected" : "", extraCls]
+        .filter(Boolean)
+        .join(" "),
+    );
+    card.dataset.modId = id;
+    card.onclick = () => {
+      selectedModNode = id;
+      renderModuleGraph();
+    };
+    const head = el("div", "", "node-head");
+    head.append(el("strong", title), el("span", pillText, "pill " + pillCls));
+    card.append(head);
+    for (const line of lines) card.append(el("small", line));
+    return card;
+  };
+
+  infraCol.replaceChildren(
+    el("div", "Infrastructure · Restart", "graph-col-title"),
+    makeCard(
+      "storage",
+      "Storage",
+      cfg?.storage?.kind === "memory" ? "Memory" : "SQLite",
+      "restart",
+      [cfg?.storage?.path || "./data/state.sqlite"],
+    ),
+    makeCard(
+      "transport",
+      "Transport",
+      (cfg?.transport?.mode || "socket").toUpperCase(),
+      "restart",
+      [
+        cfg?.transport?.mode === "tcp"
+          ? `${cfg.transport.host}:${cfg.transport.port}`
+          : cfg?.transport?.mode === "stdio"
+            ? "Managed stdin/stdout"
+            : cfg?.transport?.socketPath || "./data/playground.sock",
+      ],
+    ),
+    makeCard(
+      "models",
+      "Models & Providers",
+      (cfg?.models?.providers || ["faux"]).join(", "),
+      "live",
+      [
+        "Default: " +
+          (cfg?.models?.default
+            ? `${cfg.models.default.provider}/${cfg.models.default.modelId}`
+            : "faux/faux-1"),
+      ],
+    ),
+  );
+
+  const hubCard = makeCard(
+    "harness",
+    "Pi.Durable Harness",
+    cfg ? "Configured" : "Custom",
+    "live",
+    [
+      `Tools: ${cfg?.settings?.toolExecution || "parallel"} · After fail: ${cfg?.settings?.afterFailedRun || "keep"}`,
+      `Restart limit: ${cfg?.settings?.restartLimit ?? 5} · Compaction: ${cfg?.settings?.compaction?.enabled === false ? "off" : "on"}`,
+    ],
+  );
+  const hubActions = el("div", "", "node-actions");
+  hubActions.append(
+    button("Edit index.js in Pi CLI", (e) => {
+      e.stopPropagation();
+      run("open-terminal", {
+        prompt:
+          "Inspect index.js in this Pi.Durable project and help me customize its Harness wiring.",
+      });
+    }),
+  );
+  hubCard.append(hubActions);
+  hubCol.replaceChildren(
+    el("div", "Core Hub", "graph-col-title"),
+    hubCard,
+  );
+
+  extsCol.replaceChildren(el("div", "Extensions · extensions/", "graph-col-title"));
+  for (const mod of modules) {
+    const id = "ext:" + mod.file;
+    const pillLabel = !mod.autoLoaded
+      ? "Source only"
+      : mod.enabled
+        ? "Enabled"
+        : "Disabled";
+    const pillClass = !mod.autoLoaded
+      ? "code"
+      : mod.enabled
+        ? "live"
+        : "restart";
+    const card = makeCard(
+      id,
+      mod.file,
+      pillLabel,
+      pillClass,
+      [
+        mod.extensionName ? `ext: ${mod.extensionName}` : "Extension module",
+        mod.tools.length ? `tools: ${mod.tools.join(", ")}` : "no tools detected",
+      ],
+      mod.enabled ? "" : "disabled-mod",
+    );
+    const actions = el("div", "", "node-actions");
+    if (projectMeta.hasAgentConfig && projectMeta.agentConfig && mod.autoLoaded) {
+      actions.append(
+        button(mod.enabled ? "Disable" : "Enable", (e) => {
+          e.stopPropagation();
+          saveConfigPatch((c) => {
+            const set = new Set(c.extensions?.disabled || []);
+            if (mod.enabled) set.add(mod.file);
+            else set.delete(mod.file);
+            c.extensions = { disabled: [...set] };
+          }, `${mod.file} ${mod.enabled ? "disabled" : "enabled"} in agent.config.json.`);
+        }),
+      );
+    }
+    actions.append(
+      button("Edit in Pi CLI", (e) => {
+        e.stopPropagation();
+        run("open-terminal", {
+          prompt: `Open and edit ${mod.relPath} in this Pi.Durable project. Keep all tools replay-safe.`,
+        });
+      }),
+    );
+    card.append(actions);
+    extsCol.append(card);
+  }
+  const addExtCard = el("div", "", "node-card dashed");
+  addExtCard.onclick = () =>
+    run("open-terminal", {
+      prompt:
+        "Create a new Pi.Durable extension module in extensions/ using defineExtension() and defineTool(), exporting it as default so index.js auto-loads it.",
+    });
+  addExtCard.append(
+    el("strong", "＋ New extension module"),
+    el("small", "Launch Pi CLI to author a new file in extensions/"),
+  );
+  extsCol.append(addExtCard);
+
+  renderModuleInspector(cfg, modules);
+  scheduleModuleEdges();
+}
+
+function renderModuleInspector(cfg, modules) {
+  const inspector = $("moduleInspector");
+  inspector.replaceChildren();
+
+  if (projectMeta.agentConfigError) {
+    const head = el("div", "", "mod-prop-head");
+    head.append(
+      el("strong", "Invalid agent.config.json"),
+      button(
+        "Fix in Pi CLI",
+        () =>
+          run("open-terminal", {
+            prompt: `Fix the JSON syntax error in agent.config.json (${projectMeta.agentConfigError}).`,
+          }),
+        false,
+        "accent",
+      ),
+    );
+    inspector.append(
+      head,
+      el("small", projectMeta.agentConfigError, "err-text"),
+      el(
+        "small",
+        "Visual editing is paused to prevent overwriting your existing file.",
+      ),
+    );
+    return;
+  }
+
+  if (!projectMeta.hasAgentConfig) {
+    const head = el("div", "", "mod-prop-head");
+    const btns = el("div", "", "row");
+    btns.append(
+      button("Initialize agent.config.json", () =>
+        saveConfigPatch(() => {}, "Created agent.config.json."),
+      ),
+      button(
+        "Wire in Pi CLI",
+        () =>
+          run("open-terminal", {
+            prompt:
+              "Update index.js in this Pi.Durable project to read agent.config.json and auto-load enabled modules from extensions/*.js.",
+          }),
+        false,
+        "accent",
+      ),
+    );
+    head.append(el("strong", "No agent.config.json in this project"), btns);
+    inspector.append(
+      head,
+      el(
+        "small",
+        "Initialize agent.config.json to store declarative settings. If this is an existing custom project, use Wire in Pi CLI so index.js reads agent.config.json at startup.",
+      ),
+    );
+    return;
+  }
+
+  if (!projectMeta.usesAgentConfig) {
+    inspector.append(
+      el(
+        "div",
+        "Note: index.js does not appear to read agent.config.json yet — click Edit index.js in Pi CLI to wire it up.",
+        "section-banner restart-banner",
+      ),
+    );
+  }
+
+  const note = el("small", "", "ok-text");
+  note.id = "modSaveNote";
+  note.hidden = true;
+
+  if (selectedModNode === "storage") {
+    const head = el("div", "", "mod-prop-head");
+    head.append(
+      el("strong", "Storage · agent.config.json (restart required)"),
+      button(
+        "Save storage",
+        () =>
+          saveConfigPatch((c) => {
+            c.storage = {
+              kind: $("modStorageKind").value,
+              path: $("modStoragePath").value.trim() || "./data/state.sqlite",
+            };
+          }, "Saved storage settings to agent.config.json."),
+        false,
+        "accent",
+      ),
+    );
+    const grid = el("div", "", "mod-prop-grid");
+    const kindLbl = el("label", "Backend");
+    const kindSel = el("select", "");
+    kindSel.id = "modStorageKind";
+    kindSel.append(
+      new Option("SQLite (durable)", "sqlite", false, cfg.storage.kind === "sqlite"),
+      new Option("Memory (ephemeral)", "memory", false, cfg.storage.kind === "memory"),
+    );
+    kindLbl.append(kindSel);
+
+    const pathLbl = el("label", "SQLite path (relative to project)");
+    const pathInp = el("input", "");
+    pathInp.id = "modStoragePath";
+    pathInp.value = cfg.storage.path;
+    pathLbl.append(pathInp);
+
+    grid.append(kindLbl, pathLbl);
+    inspector.append(head, grid, note);
+    return;
+  }
+
+  if (selectedModNode === "transport") {
+    const head = el("div", "", "mod-prop-head");
+    head.append(
+      el("strong", "Transport · agent.config.json (restart required)"),
+      button(
+        "Save transport",
+        () =>
+          saveConfigPatch((c) => {
+            c.transport = {
+              mode: $("modTransMode").value,
+              socketPath:
+                $("modTransSocket").value.trim() || "./data/playground.sock",
+              host: $("modTransHost").value.trim() || "127.0.0.1",
+              port: Number($("modTransPort").value) || 4123,
+            };
+          }, "Saved transport settings to agent.config.json."),
+        false,
+        "accent",
+      ),
+    );
+    const grid = el("div", "", "mod-prop-grid");
+
+    const modeLbl = el("label", "Default daemon mode");
+    const modeSel = el("select", "");
+    modeSel.id = "modTransMode";
+    modeSel.append(
+      new Option("Unix socket", "socket", false, cfg.transport.mode === "socket"),
+      new Option("TCP (127.0.0.1 / Tailscale)", "tcp", false, cfg.transport.mode === "tcp"),
+      new Option("Managed stdio", "stdio", false, cfg.transport.mode === "stdio"),
+    );
+    modeLbl.append(modeSel);
+
+    const sockLbl = el("label", "Socket path");
+    const sockInp = el("input", "");
+    sockInp.id = "modTransSocket";
+    sockInp.value = cfg.transport.socketPath;
+    sockLbl.append(sockInp);
+
+    const hostLbl = el("label", "TCP host");
+    const hostInp = el("input", "");
+    hostInp.id = "modTransHost";
+    hostInp.value = cfg.transport.host;
+    hostLbl.append(hostInp);
+
+    const portLbl = el("label", "TCP port");
+    const portInp = el("input", "");
+    portInp.type = "number";
+    portInp.min = "1";
+    portInp.max = "65535";
+    portInp.id = "modTransPort";
+    portInp.value = String(cfg.transport.port);
+    portLbl.append(portInp);
+
+    grid.append(modeLbl, sockLbl, hostLbl, portLbl);
+    inspector.append(head, grid, note);
+    return;
+  }
+
+  if (selectedModNode === "models") {
+    const head = el("div", "", "mod-prop-head");
+    head.append(
+      el("strong", "Models & Providers · agent.config.json"),
+      button(
+        "Save models",
+        () =>
+          saveConfigPatch((c) => {
+            const providers = [];
+            if ($("modProvFaux").checked) providers.push("faux");
+            if ($("modProvOpenai").checked) providers.push("openai");
+            if (!providers.length) providers.push("faux");
+            c.models = {
+              providers,
+              default: {
+                provider: $("modDefProvider").value,
+                modelId: $("modDefModelId").value.trim() || "faux-1",
+              },
+            };
+          }, "Saved model settings to agent.config.json."),
+        false,
+        "accent",
+      ),
+    );
+    const grid = el("div", "", "mod-prop-grid");
+
+    const provBox = el("div", "");
+    const fLbl = el("label", "", "inline-check");
+    const fCb = document.createElement("input");
+    fCb.type = "checkbox";
+    fCb.id = "modProvFaux";
+    fCb.checked = cfg.models.providers.includes("faux");
+    fLbl.append(fCb, document.createTextNode("Offline Echo (faux)"));
+
+    const oLbl = el("label", "", "inline-check");
+    const oCb = document.createElement("input");
+    oCb.type = "checkbox";
+    oCb.id = "modProvOpenai";
+    oCb.checked = cfg.models.providers.includes("openai");
+    oLbl.append(oCb, document.createTextNode("OpenAI (OPENAI_API_KEY)"));
+    provBox.append(fLbl, oLbl);
+
+    const defPLbl = el("label", "Default provider");
+    const defPSel = el("select", "");
+    defPSel.id = "modDefProvider";
+    defPSel.append(
+      new Option("faux", "faux", false, cfg.models.default.provider === "faux"),
+      new Option("openai", "openai", false, cfg.models.default.provider === "openai"),
+    );
+    defPLbl.append(defPSel);
+
+    const defMLbl = el("label", "Default model ID");
+    const defMInp = el("input", "");
+    defMInp.id = "modDefModelId";
+    defMInp.value = cfg.models.default.modelId;
+    defMLbl.append(defMInp);
+
+    grid.append(provBox, defPLbl, defMLbl);
+    inspector.append(head, grid, note);
+    return;
+  }
+
+  if (selectedModNode.startsWith("ext:")) {
+    const file = selectedModNode.slice(4);
+    const mod = modules.find((m) => m.file === file);
+    if (!mod) {
+      selectedModNode = "harness";
+      return renderModuleInspector(cfg, modules);
+    }
+    const head = el("div", "", "mod-prop-head");
+    const btns = el("div", "", "row");
+    if (mod.autoLoaded) {
+      btns.append(
+        button(mod.enabled ? "Disable module" : "Enable module", () =>
+          saveConfigPatch((c) => {
+            const set = new Set(c.extensions?.disabled || []);
+            if (mod.enabled) set.add(mod.file);
+            else set.delete(mod.file);
+            c.extensions = { disabled: [...set] };
+          }, `${mod.file} ${mod.enabled ? "disabled" : "enabled"}.`),
+        ),
+      );
+    }
+    btns.append(
+      button(
+        "Edit code in Pi CLI",
+        () =>
+          run("open-terminal", {
+            prompt: `Edit ${mod.relPath} in this Pi.Durable project. Keep tools replay-safe and compatible with existing checkpoints.`,
+          }),
+        false,
+        "accent",
+      ),
+    );
+    head.append(
+      el(
+        "strong",
+        `${mod.relPath} · ${!mod.autoLoaded ? "Source only" : mod.enabled ? "Enabled" : "Disabled"}`,
+      ),
+      btns,
+    );
+    const chips = el("div", "", "chip-list");
+    if (mod.extensionName) chips.append(el("span", "ext:" + mod.extensionName, "pill live"));
+    for (const t of mod.tools) chips.append(el("span", "tool:" + t, "pill"));
+    for (const sec of mod.sections) chips.append(el("span", "section:" + sec, "pill"));
+    for (const tk of mod.tasks) chips.append(el("span", "task:" + tk, "pill"));
+    if (mod.hasHooks) chips.append(el("span", "hooks", "pill code"));
+    inspector.append(
+      head,
+      chips,
+      el(
+        "small",
+        mod.autoLoaded
+          ? "Auto-loaded by index.js from ./extensions/. Toggle enabled state in agent.config.json or defer code edits to Pi CLI."
+          : "Source module (not auto-loaded by default Node ESM loader unless compiled or loaded via tsx/Node strip-types).",
+      ),
+      note,
+    );
+    return;
+  }
+
+  // Default: Harness hub properties (prompt + HarnessSettings)
+  const head = el("div", "", "mod-prop-head");
+  head.append(
+    el("strong", "Harness Settings & Preamble · agent.config.json"),
+    button(
+      "Save harness config",
+      () =>
+        saveConfigPatch((c) => {
+          c.prompt = $("modPrompt").value;
+          c.settings = {
+            toolExecution: $("modToolExec").value,
+            steeringMode: $("modSteer").value,
+            followUpMode: $("modFollow").value,
+            afterFailedRun: $("modAfterFail").value,
+            restartLimit: Number($("modRestartLimit").value) || 5,
+            compaction: { enabled: $("modCompact").checked },
+          };
+        }, "Saved harness settings & preamble to agent.config.json."),
+      false,
+      "accent",
+    ),
+  );
+  const grid = el("div", "", "mod-prop-grid");
+
+  const mkSel = (id, label, opts, val) => {
+    const l = el("label", label);
+    const s = el("select", "");
+    s.id = id;
+    for (const [t, v] of opts) s.append(new Option(t, v, false, v === val));
+    l.append(s);
+    return l;
+  };
+  grid.append(
+    mkSel("modToolExec", "Tool execution", [["Parallel", "parallel"], ["Sequential", "sequential"]], cfg.settings.toolExecution),
+    mkSel("modSteer", "Steering queue", [["One at a time", "one-at-a-time"], ["All", "all"]], cfg.settings.steeringMode),
+    mkSel("modFollow", "Follow-up queue", [["One at a time", "one-at-a-time"], ["All", "all"]], cfg.settings.followUpMode),
+    mkSel("modAfterFail", "After failed run", [["Keep", "keep"], ["Continue", "continue"], ["Withdraw", "withdraw"]], cfg.settings.afterFailedRun),
+  );
+  const limLbl = el("label", "Restart limit");
+  const limInp = el("input", "");
+  limInp.type = "number";
+  limInp.min = "1";
+  limInp.id = "modRestartLimit";
+  limInp.value = String(cfg.settings.restartLimit);
+  limLbl.append(limInp);
+
+  const compLbl = el("label", "", "inline-check");
+  const compCb = document.createElement("input");
+  compCb.type = "checkbox";
+  compCb.id = "modCompact";
+  compCb.checked = cfg.settings.compaction?.enabled !== false;
+  compLbl.append(compCb, document.createTextNode("Auto-compaction enabled"));
+  grid.append(limLbl, compLbl);
+
+  const pLbl = el("label", "System preamble (all conversations)");
+  const pArea = el("textarea", "");
+  pArea.id = "modPrompt";
+  pArea.style.minHeight = "56px";
+  pArea.value = cfg.prompt || "";
+  pLbl.append(pArea);
+
+  inspector.append(head, grid, pLbl, note);
+}
+
 function renderProjectMeta() {
   const box = $("projectMeta");
   const profile = profiles[index];
@@ -590,6 +1316,7 @@ async function refreshProjectMeta(profile) {
     if (profiles[index]?.projectDir === dir) {
       projectMeta = info;
       renderProjectMeta();
+      if (viewMode === "modules") renderModuleGraph();
     }
   } catch {}
 }
@@ -611,6 +1338,7 @@ function render() {
       $(id).inert = true;
     renderProjectMeta();
     if (viewMode === "graph") renderGraph();
+    if (viewMode === "modules") renderModuleGraph();
     return;
   }
 
@@ -750,6 +1478,7 @@ function render() {
   }
 
   if (viewMode === "graph") renderGraph();
+  if (viewMode === "modules") renderModuleGraph();
 
   const log = $("log"),
     bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 55;
@@ -849,7 +1578,20 @@ function render() {
 }
 
 $("modeGraph").onclick = () => setViewMode("graph");
+$("modeModules").onclick = () => setViewMode("modules");
 $("modeConv").onclick = () => setViewMode("conversation");
+$("moduleRefresh").onclick = () => {
+  inspectedDir = "";
+  projectMeta = null;
+  render();
+};
+$("moduleNewExt").onclick = () => {
+  if (index < 0) return error("Select an instance first.");
+  run("open-terminal", {
+    prompt:
+      "Create a new Pi.Durable extension module in extensions/ using defineExtension() and defineTool(), exporting it as default so index.js auto-loads it.",
+  });
+};
 $("power").onclick = () => run(state().status === "Online" ? "close" : "start");
 $("restartBtn").onclick = () => run("restart");
 $("restartNow").onclick = () => run("restart");
@@ -1057,8 +1799,10 @@ for (const tab of $("tabs").children)
 
 window.addEventListener("resize", () => {
   if (viewMode === "graph") scheduleEdges();
+  if (viewMode === "modules") scheduleModuleEdges();
 });
 $("graphStage").addEventListener("scroll", scheduleEdges);
+$("moduleStage").addEventListener("scroll", scheduleModuleEdges);
 
 renderCatalog();
 $("tabs").firstElementChild.click();
