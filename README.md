@@ -19,3 +19,14 @@ GUI atop Pi.Durable
 ## Architecture
 * SQLite
 * Electron app
+
+## Pi.Durable Agents
+* Structure
+  * A nodejs project
+  * Storage (sqlite or json files (part the _durable_ part))
+  * Inference provision (model APIs or subs)
+  * Extensions & Tools (more javascript)
+  * Entrypoint: daemon+socket or stdio
+* Maintenance
+  * Run as a system process that auto-restarts (the other part the _durable_ part)
+  * SSH or IP/TCP access via Tailscale (or similar)
