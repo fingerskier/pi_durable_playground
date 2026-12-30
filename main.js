@@ -475,15 +475,27 @@ async function launch() {
       const cwd =
         profile.projectDir ||
         (profile.dbPath ? dirname(profile.dbPath) : "");
+      let hasLoginScript = false;
+      if (!profile.host && cwd) {
+        try {
+          const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
+          hasLoginScript = Boolean(pkg?.scripts?.login);
+        } catch {}
+      }
+      const localLoginCmd = hasLoginScript
+        ? `npm run login -- ${shellQuote(providerId)}`
+        : `${shellQuote(process.execPath)} ${shellQuote(join(import.meta.dirname, "login-host.js"))} ${shellQuote(providerId)}`;
+      const localEnvPrefix = hasLoginScript ? "" : "ELECTRON_RUN_AS_NODE=1 ";
+      const remoteLoginCmd = `if node -e 'const p=require("./package.json"); process.exit(p.scripts&&p.scripts.login?0:1)' 2>/dev/null; then npm run login -- ${shellQuote(providerId)}; elif [ -x ./node_modules/.bin/pi-ai ]; then ./node_modules/.bin/pi-ai login ${shellQuote(providerId)}; else echo "No login script or pi-ai CLI found in this project."; fi`;
       spawnTerminalCommand({
         cwd,
         host: profile.host,
         localCmd: [
           "/bin/sh",
           "-lc",
-          `npm run login -- ${shellQuote(providerId)}; echo ""; echo "Done. Press Enter to close."; read _`,
+          `${localEnvPrefix}${localLoginCmd}; echo ""; echo "Done. Press Enter to close."; read _`,
         ],
-        remoteCmd: `npm run login -- ${shellQuote(providerId)}; echo ""; echo "Done. Press Enter to close."; read _`,
+        remoteCmd: `${remoteLoginCmd}; echo ""; echo "Done. Press Enter to close."; read _`,
       });
       return { ok: true };
     }
