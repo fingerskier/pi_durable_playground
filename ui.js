@@ -136,6 +136,7 @@ function wireModelAutocomplete(input, getProviderId) {
   function applySelection(idx) {
     if (idx < 0 || idx >= items.length) return;
     input.value = items[idx].id;
+    input.dispatchEvent(new Event("input"));
     close();
   }
 
@@ -1289,6 +1290,14 @@ function renderModuleInspector(cfg, modules) {
       });
     }
 
+    const draftDefaultsByProvider = {
+      ...(cfg.models.defaultsByProvider || {}),
+    };
+    if (cfg.models.default?.provider && cfg.models.default?.modelId) {
+      draftDefaultsByProvider[cfg.models.default.provider] =
+        cfg.models.default.modelId;
+    }
+
     const head = el("div", "", "mod-prop-head");
     const headBtns = el("div", "", "row");
     headBtns.append(
@@ -1306,12 +1315,12 @@ function renderModuleInspector(cfg, modules) {
           if (defProv && !checked.includes(defProv)) checked.push(defProv);
           if (!checked.length) checked.push("faux");
           const finalProv = defProv || checked[0];
+          const byProv = {
+            ...draftDefaultsByProvider,
+            [finalProv]: defModel,
+          };
           saveConfigPatch(
             (c) => {
-              const byProv = {
-                ...(c.models?.defaultsByProvider || {}),
-                [finalProv]: defModel,
-              };
               c.models = {
                 providers: checked,
                 default: { provider: finalProv, modelId: defModel },
@@ -1319,7 +1328,7 @@ function renderModuleInspector(cfg, modules) {
                 authFile,
               };
             },
-            `Saved default ${finalProv}/${defModel} to agent.config.json (applies to new conversations after restart; use Live → Conversation Agent for existing ones).`,
+            `Saved default ${finalProv}/${defModel} and ${Object.keys(byProv).length} per-provider model default(s) to agent.config.json.`,
           );
         },
         false,
@@ -1384,10 +1393,19 @@ function renderModuleInspector(cfg, modules) {
     defMLbl.append(acWrap);
 
     const ac = wireModelAutocomplete(defMInp, () => defPSel.value);
+    let currentDefProv = defPSel.value;
+    const stashCurrentModel = () => {
+      const val = defMInp.value.trim();
+      if (currentDefProv && val) draftDefaultsByProvider[currentDefProv] = val;
+    };
+    defMInp.addEventListener("input", stashCurrentModel);
+    defMInp.addEventListener("blur", stashCurrentModel);
     defPSel.onchange = () => {
+      stashCurrentModel();
       const pid = defPSel.value;
+      currentDefProv = pid;
       const savedForProv =
-        cfg.models.defaultsByProvider?.[pid] ||
+        draftDefaultsByProvider[pid] ||
         (cfg.models.default?.provider === pid ? cfg.models.default.modelId : "");
       if (savedForProv) {
         defMInp.value = savedForProv;
@@ -1397,6 +1415,7 @@ function renderModuleInspector(cfg, modules) {
           defMInp.value = list[0].id;
         }
       }
+      stashCurrentModel();
       ac.refresh();
     };
 
