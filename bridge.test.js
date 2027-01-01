@@ -433,6 +433,9 @@ test("serveHttp streams SSE events, dispatches commands, enforces token & loopba
   const hAuth = await hAuthRes.json();
   assert.equal(hAuth.authenticated, true);
   assert.equal(hAuth.info.agentName, "http-demo");
+  assert.equal(hAuth.info.endpoints.http, base);
+  assert.equal(hAuth.info.endpoints.httpPort, srv.address.port);
+  assert.equal(hAuth.info.endpoints.authRequired, true);
 
   // Non-tailnet origin does not receive CORS allow-origin
   const evilOriginRes = await fetch(`${base}/api/health`, {

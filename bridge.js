@@ -448,6 +448,10 @@ export async function serveSocket(harness, options = {}) {
     );
   }
   if (socketPath) await ensureUnusedSocketPath(socketPath);
+  const info = controllerOptions.info || (controllerOptions.info = {});
+  if (!info.endpoints || typeof info.endpoints !== "object") {
+    info.endpoints = {};
+  }
   const controller = createController(harness, controllerOptions);
   const clients = new Set();
   const server = createServer((socket) => {
@@ -526,6 +530,16 @@ export async function serveSocket(harness, options = {}) {
       server.listen(port, host, resolve);
     }
   });
+
+  const boundAddr = server.address();
+  if (socketPath) {
+    info.endpoints.socket = socketPath;
+  } else if (boundAddr && typeof boundAddr === "object") {
+    const h = boundAddr.address.includes(":")
+      ? `[${boundAddr.address}]`
+      : boundAddr.address;
+    info.endpoints.tcp = `${h}:${boundAddr.port}`;
+  }
 
   async function close() {
     for (const s of clients) s.destroy();
@@ -633,6 +647,10 @@ export async function serveHttp(harness, options = {}) {
     );
   }
 
+  const info = controllerOptions.info || (controllerOptions.info = {});
+  if (!info.endpoints || typeof info.endpoints !== "object") {
+    info.endpoints = {};
+  }
   const controller = createController(harness, controllerOptions);
   const sessions = new Map();
   const resolvedStaticDir =
@@ -897,6 +915,16 @@ export async function serveHttp(harness, options = {}) {
     server.once("error", rejectListen);
     server.listen(port, host, resolveListen);
   });
+
+  const boundHttp = server.address();
+  if (boundHttp && typeof boundHttp === "object") {
+    const h = boundHttp.address.includes(":")
+      ? `[${boundHttp.address}]`
+      : boundHttp.address;
+    info.endpoints.http = `http://${h}:${boundHttp.port}`;
+    info.endpoints.httpPort = boundHttp.port;
+    info.endpoints.authRequired = Boolean(token);
+  }
 
   async function close() {
     const active = [...sessions.values()];

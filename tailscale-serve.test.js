@@ -4,6 +4,7 @@ import {
   buildServeArgs,
   checkServeRoute,
   configureTailscaleServe,
+  discoverTailscaleState,
   parseServeConfig,
   parseTailscaleIdentity,
 } from "./tailscale-serve.js";
@@ -146,4 +147,56 @@ test("configureTailscaleServe configures free port, verifies readback, and refus
     exec,
   });
   assert.equal(removed.action, "removed");
+});
+
+test("discoverTailscaleState filters strictly to private HTTPS root proxies and supports IPv6 loopback", () => {
+  const mixedServe = JSON.stringify({
+    TCP: {
+      "8443": { HTTPS: true },
+      "8444": { HTTPS: true },
+      "8080": { HTTP: true },
+      "8445": { HTTPS: true },
+      "8446": { HTTPS: true },
+    },
+    AllowFunnel: {
+      "omarchy.tail1661e1.ts.net:8444": true,
+    },
+    Web: {
+      "omarchy.tail1661e1.ts.net:8443": {
+        Handlers: { "/": { Proxy: "http://[::1]:4180" } },
+      },
+      "omarchy.tail1661e1.ts.net:8444": {
+        Handlers: { "/": { Proxy: "http://127.0.0.1:4181" } },
+      },
+      "omarchy.tail1661e1.ts.net:8080": {
+        Handlers: { "/": { Proxy: "http://127.0.0.1:4182" } },
+      },
+      "omarchy.tail1661e1.ts.net:8445": {
+        Handlers: {
+          "/": { Proxy: "http://127.0.0.1:4183" },
+          "/admin": { Proxy: "http://127.0.0.1:9999" },
+        },
+      },
+      "other.tail1661e1.ts.net:8446": {
+        Handlers: { "/": { Proxy: "http://127.0.0.1:4184" } },
+      },
+    },
+  });
+  const execOk = (_cmd, args) => {
+    if (args[0] === "status") return SAMPLE_STATUS;
+    if (args[0] === "serve" && args[1] === "status") return mixedServe;
+    throw new Error("unexpected");
+  };
+  const live = discoverTailscaleState(execOk);
+  assert.equal(live.running, true);
+  assert.equal(live.dnsName, "omarchy.tail1661e1.ts.net");
+  assert.equal(live.routes.length, 1);
+  assert.equal(live.routes[0].httpsUrl, "https://omarchy.tail1661e1.ts.net:8443");
+  assert.equal(live.routes[0].localHost, "::1");
+  assert.equal(live.routes[0].localPort, 4180);
+
+  const offline = discoverTailscaleState(() => {
+    throw new Error("ENOENT");
+  });
+  assert.deepEqual(offline, { running: false, dnsName: null, routes: [] });
 });

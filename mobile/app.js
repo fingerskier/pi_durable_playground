@@ -630,11 +630,58 @@ $("addAgentForm").onsubmit = async (e) => {
   }
 };
 
+function handleDeepLink() {
+  const params = new URLSearchParams(window.location.search);
+  const rawAdd = params.get("add");
+  if (!rawAdd) return false;
+  const rawName = (params.get("name") || "").trim();
+  try {
+    history.replaceState(null, "", window.location.pathname + window.location.hash);
+  } catch {}
+  let url;
+  try {
+    url = normalizeBaseUrl(rawAdd);
+  } catch (err) {
+    showToast("Invalid agent link: " + err.message);
+    return false;
+  }
+  const existing = app.agents.find((a) => {
+    try {
+      return normalizeBaseUrl(a.url) === url;
+    } catch {
+      return a.url === url;
+    }
+  });
+  if (existing) {
+    app.activeId = existing.id;
+    localStorage.setItem(ACTIVE_KEY, existing.id);
+    connectActive();
+    setTab("chat");
+    showToast(`Switched to "${existing.name}"`, true);
+    return true;
+  }
+  let fallbackName = "Pi Agent";
+  try {
+    fallbackName = new URL(url).hostname || fallbackName;
+  } catch {}
+  $("newAgentName").value = rawName || fallbackName;
+  $("newAgentUrl").value = url;
+  $("newAgentToken").value = "";
+  $("addAgentFeedback").textContent =
+    "Pre-filled from Studio link — tap Test or Add Agent to save.";
+  setTab("agents");
+  $("addAgentForm")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  $("newAgentName")?.focus();
+  return true;
+}
+
 // Auto-detect same-origin agent if hosted directly via bridge.js serveHttp({ staticDir })
 async function init() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
+  const handledDeepLink = handleDeepLink();
+  if (handledDeepLink) return;
   if (!app.agents.length) {
     try {
       const origin = window.location.origin;

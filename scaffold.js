@@ -704,7 +704,11 @@ const bridgeOptions = {
     model: config.models?.default || { provider: "faux", modelId: "faux-1" },
     maxTurns: 6,
   },
-  info: { projectDir: rootDir, dbPath: storageKind === "sqlite" ? dbPath : ":memory:" },
+  info: {
+    projectDir: rootDir,
+    dbPath: storageKind === "sqlite" ? dbPath : ":memory:",
+    endpoints: {},
+  },
 };
 
 if (process.argv.includes("--stdio") || config.transport?.mode === "stdio") {

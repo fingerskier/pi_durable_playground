@@ -95,7 +95,8 @@ let profiles = [],
   selectedRegistry = "",
   selectedProfile = "",
   inspectedDir = "",
-  projectMeta = null;
+  projectMeta = null,
+  tailscaleState = { running: false, dnsName: null, routes: [] };
 
 function modelsForProvider(providerId) {
   const custom =
@@ -645,6 +646,23 @@ function renderGraph() {
     if (st.runtimeOptions?.readOnly || active.mode === "observe") {
       meta.append(el("span", "Read-only", "pill"));
     }
+    const cardEp = resolveInstanceEndpoints(
+      p,
+      st,
+      i === index ? projectMeta : null,
+      tailscaleState,
+    );
+    if (cardEp.httpPort) {
+      meta.append(
+        el(
+          "span",
+          `HTTP :${cardEp.httpPort}`,
+          "pill" + (cardEp.tailscaleUrl ? " live" : ""),
+        ),
+      );
+    } else if (cardEp.socket || cardEp.tcp) {
+      meta.append(el("span", cardEp.tcp ? "TCP" : "SOCK", "pill"));
+    }
     if (st.pendingRestart) {
       meta.append(el("span", "Restart to apply", "pill warn"));
     }
@@ -897,6 +915,7 @@ function saveConfigPatch(patchFn, feedbackMsg) {
       inspectedDir = res.project.dir;
       selectedModKey = "";
       renderModuleGraph();
+      renderEndpoints();
       if (feedbackMsg) {
         const note = $("modSaveNote");
         if (note) {
@@ -1044,7 +1063,12 @@ function renderModuleGraph(force = false) {
     makeCard(
       "transport",
       "Transport",
-      (cfg?.transport?.mode || "socket").toUpperCase(),
+      [
+        (cfg?.transport?.mode || "socket").toUpperCase(),
+        cfg?.transport?.httpPort ? `HTTP :${cfg.transport.httpPort}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
       "restart",
       [
         cfg?.transport?.mode === "tcp"
@@ -1052,6 +1076,9 @@ function renderModuleGraph(force = false) {
           : cfg?.transport?.mode === "stdio"
             ? "Managed stdin/stdout"
             : cfg?.transport?.socketPath || "./data/playground.sock",
+        cfg?.transport?.httpPort
+          ? `Mobile HTTP/SSE: http://${cfg.transport.httpHost || "127.0.0.1"}:${cfg.transport.httpPort}`
+          : "Mobile HTTP/SSE: disabled (set httpPort to expose)",
       ],
     ),
     makeCard(
@@ -1294,7 +1321,35 @@ function renderModuleInspector(cfg, modules) {
       el("strong", "Transport · agent.config.json (restart required)"),
       button(
         "Save transport",
-        () =>
+        () => {
+          const rawHttpPort = $("modTransHttpPort").value.trim();
+          let parsedHttpPort;
+          if (rawHttpPort) {
+            parsedHttpPort = Number(rawHttpPort);
+            if (
+              !Number.isInteger(parsedHttpPort) ||
+              parsedHttpPort < 1 ||
+              parsedHttpPort > 65535
+            ) {
+              note.className = "err-text";
+              note.textContent =
+                "Mobile HTTP/SSE port must be a whole number between 1 and 65535 (or leave blank to disable).";
+              note.hidden = false;
+              return;
+            }
+          }
+          const rawHttpHost = $("modTransHttpHost").value.trim();
+          if (
+            rawHttpHost &&
+            !["127.0.0.1", "::1", "localhost"].includes(rawHttpHost)
+          ) {
+            note.className = "err-text";
+            note.textContent =
+              "Mobile HTTP host must be loopback (127.0.0.1, ::1, or localhost); expose remotely via Tailscale Serve.";
+            note.hidden = false;
+            return;
+          }
+          note.className = "ok-text";
           saveConfigPatch((c) => {
             c.transport = {
               mode: $("modTransMode").value,
@@ -1302,8 +1357,13 @@ function renderModuleInspector(cfg, modules) {
                 $("modTransSocket").value.trim() || "./data/playground.sock",
               host: $("modTransHost").value.trim() || "127.0.0.1",
               port: Number($("modTransPort").value) || 4123,
+              ...(parsedHttpPort !== undefined
+                ? { httpPort: parsedHttpPort }
+                : {}),
+              ...(rawHttpHost ? { httpHost: rawHttpHost } : {}),
             };
-          }, "Saved transport settings to agent.config.json."),
+          }, "Saved transport settings to agent.config.json.");
+        },
         false,
         "accent",
       ),
@@ -1341,7 +1401,26 @@ function renderModuleInspector(cfg, modules) {
     portInp.value = String(cfg.transport.port);
     portLbl.append(portInp);
 
-    grid.append(modeLbl, sockLbl, hostLbl, portLbl);
+    const httpPortLbl = el("label", "Mobile HTTP/SSE port (optional)");
+    const httpPortInp = el("input", "");
+    httpPortInp.type = "number";
+    httpPortInp.min = "1";
+    httpPortInp.max = "65535";
+    httpPortInp.placeholder = "e.g. 4180";
+    httpPortInp.id = "modTransHttpPort";
+    httpPortInp.value = cfg.transport.httpPort
+      ? String(cfg.transport.httpPort)
+      : "";
+    httpPortLbl.append(httpPortInp);
+
+    const httpHostLbl = el("label", "Mobile HTTP host");
+    const httpHostInp = el("input", "");
+    httpHostInp.placeholder = "127.0.0.1";
+    httpHostInp.id = "modTransHttpHost";
+    httpHostInp.value = cfg.transport.httpHost || "";
+    httpHostLbl.append(httpHostInp);
+
+    grid.append(modeLbl, sockLbl, hostLbl, portLbl, httpPortLbl, httpHostLbl);
     inspector.append(head, grid, note);
     return;
   }
@@ -1655,6 +1734,194 @@ function renderModuleInspector(cfg, modules) {
   inspector.append(head, grid, pLbl, note);
 }
 
+function copyWithFeedback(text, btn) {
+  if (!text) return;
+  navigator.clipboard?.writeText(text).then(
+    () => {
+      if (!btn) return;
+      const prev = btn.textContent;
+      btn.textContent = "Copied ✓";
+      setTimeout(() => {
+        btn.textContent = prev;
+      }, 1500);
+    },
+    () => error("Clipboard write failed."),
+  );
+}
+
+function parseValidPort(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+}
+
+function formatHostForUrl(host) {
+  const h = String(host || "127.0.0.1").trim() || "127.0.0.1";
+  return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+}
+
+function resolveInstanceEndpoints(profile, st, meta, ts) {
+  const active = st?.runningConfig || profile || {};
+  const isOnline = st?.status === "Online";
+  const liveEp = isOnline ? st?.runtimeOptions?.endpoints || {} : {};
+  const cfgTrans = meta?.agentConfig?.transport || null;
+
+  let socket = liveEp.socket || "";
+  let tcp = liveEp.tcp || "";
+  const liveSocket = Boolean(liveEp.socket || liveEp.tcp);
+
+  if (!socket && !tcp) {
+    if (active.mode === "daemon" && active.endpoint) {
+      if (active.endpoint.includes(":") && !active.endpoint.startsWith("/")) {
+        tcp = active.endpoint;
+      } else {
+        socket = active.endpoint;
+      }
+    } else if (cfgTrans?.mode === "socket" && cfgTrans.socketPath) {
+      socket = cfgTrans.socketPath;
+    } else if (cfgTrans?.mode === "tcp") {
+      tcp = `${formatHostForUrl(cfgTrans.host)}:${parseValidPort(cfgTrans.port) || 4123}`;
+    }
+  }
+
+  const canServeHttp = active.mode !== "stdio" && cfgTrans?.mode !== "stdio";
+  const liveHttpPort = parseValidPort(liveEp.httpPort);
+  const cfgHttpPort = canServeHttp ? parseValidPort(cfgTrans?.httpPort) : null;
+  const httpPort = liveHttpPort || cfgHttpPort;
+  const liveHttp = typeof liveEp.http === "string" && liveHttpPort ? liveEp.http : "";
+  const httpHostRaw = (cfgTrans?.httpHost || "127.0.0.1").trim() || "127.0.0.1";
+  const http =
+    liveHttp ||
+    (httpPort ? `http://${formatHostForUrl(httpHostRaw)}:${httpPort}` : "");
+
+  const isLocal = !active.host;
+  const routes = ts?.running && Array.isArray(ts.routes) ? ts.routes : [];
+  const matchedRoute =
+    isLocal && httpPort
+      ? routes.find((r) => r.localPort === httpPort) || null
+      : null;
+  const tailscaleUrl = matchedRoute?.httpsUrl || "";
+  const mobileRoute =
+    routes.find((r) => r.localPort === 7743 && r.httpsPort === 7743) || null;
+  const mobileDeepLink =
+    mobileRoute?.httpsUrl && tailscaleUrl
+      ? `${mobileRoute.httpsUrl}/?add=${encodeURIComponent(tailscaleUrl)}&name=${encodeURIComponent(active.name || "Pi Agent")}`
+      : "";
+
+  return {
+    socket,
+    tcp,
+    liveSocket,
+    http,
+    liveHttp: Boolean(liveHttp),
+    httpPort,
+    authRequired: Boolean(liveEp.authRequired),
+    tailscaleUrl,
+    mobilePwaUrl: mobileRoute?.httpsUrl || "",
+    mobileDeepLink,
+    isLocal,
+  };
+}
+
+function renderEndpoints() {
+  const box = $("endpointsPanel");
+  const note = $("tailscaleNote");
+  const profile = profiles[index];
+  if (!box) return;
+  if (!profile) {
+    note.textContent = "Select an instance to inspect its endpoints";
+    box.replaceChildren();
+    return;
+  }
+  const ep = resolveInstanceEndpoints(
+    profile,
+    state(),
+    projectMeta,
+    tailscaleState,
+  );
+  note.textContent = tailscaleState.running
+    ? `Tailscale: ${tailscaleState.dnsName}`
+    : "Tailscale not detected locally";
+
+  const rows = [];
+  const addRow = (title, badge, badgeCls, value, highlight = false) => {
+    const row = el("div", "", "endpoint-row" + (highlight ? " highlight" : ""));
+    const head = el("div", "", "endpoint-head");
+    head.append(el("strong", title));
+    if (badge) head.append(el("span", badge, "pill " + badgeCls));
+    const valRow = el("div", "", "endpoint-val");
+    valRow.append(el("code", value));
+    const btn = el("button", "Copy", "copy-btn");
+    btn.type = "button";
+    btn.onclick = () => copyWithFeedback(value, btn);
+    valRow.append(btn);
+    row.append(head, valRow);
+    rows.push(row);
+  };
+
+  if (ep.mobileDeepLink) {
+    addRow(
+      "Mobile One-Tap Add Link",
+      "DEEP LINK",
+      "live",
+      ep.mobileDeepLink,
+      true,
+    );
+  }
+  if (ep.tailscaleUrl) {
+    addRow(
+      "Mobile Agent URL (Tailscale)",
+      ep.authRequired ? "AUTH" : "HTTPS",
+      "live",
+      ep.tailscaleUrl,
+      !ep.mobileDeepLink,
+    );
+  }
+  if (ep.http) {
+    addRow(
+      "HTTP / SSE Bridge",
+      ep.liveHttp ? "LIVE" : "CONFIG",
+      ep.liveHttp ? "live" : "",
+      ep.http,
+    );
+  }
+  if (ep.isLocal && ep.httpPort && !ep.tailscaleUrl) {
+    addRow(
+      "Expose to Tailnet (CLI)",
+      "TAILSCALE",
+      "restart",
+      `npm run tailscale:serve -- --port ${ep.httpPort}`,
+    );
+  }
+  if (ep.socket) {
+    addRow(
+      "Daemon Unix Socket",
+      ep.liveSocket ? "LIVE" : "CONFIG",
+      ep.liveSocket ? "live" : "",
+      ep.socket,
+    );
+  }
+  if (ep.tcp) {
+    addRow(
+      "Daemon TCP Socket",
+      ep.liveSocket ? "LIVE" : "CONFIG",
+      ep.liveSocket ? "live" : "",
+      ep.tcp,
+    );
+  }
+
+  if (!rows.length) {
+    box.replaceChildren(
+      el(
+        "small",
+        "No socket or HTTP/SSE endpoint configured yet. Set a Mobile HTTP/SSE port in Modules → Transport to expose this agent to the mobile app.",
+      ),
+    );
+    return;
+  }
+  box.replaceChildren(...rows);
+}
+
 function renderProjectMeta() {
   const box = $("projectMeta");
   const profile = profiles[index];
@@ -1722,6 +1989,8 @@ async function refreshProjectMeta(profile) {
     if (profiles[index]?.projectDir === dir) {
       projectMeta = info;
       renderProjectMeta();
+      renderEndpoints();
+      if (viewMode === "graph") renderGraph();
       if (viewMode === "modules") renderModuleGraph();
     }
   } catch {}
@@ -1746,6 +2015,7 @@ function render() {
     for (const id of ["threads", "new", "composer", "Live", "Instance", "Tasks", "Inspect"])
       $(id).inert = true;
     renderProjectMeta();
+    renderEndpoints();
     if (viewMode === "graph") renderGraph();
     if (viewMode === "modules") renderModuleGraph();
     return;
@@ -1818,6 +2088,7 @@ function render() {
     syncModeFields("edit", profile.mode);
   }
   renderProjectMeta();
+  renderEndpoints();
   refreshProjectMeta(profile);
 
   const convKey = [index, s.id, online].join(":");
@@ -2595,6 +2866,28 @@ function buildCommands() {
         run: () => run("open-terminal", {}),
       });
     }
+    const ep = resolveInstanceEndpoints(p, s, projectMeta, tailscaleState);
+    if (ep.mobileDeepLink) {
+      cmds.push({
+        label: `Copy Mobile One-Tap Add Link (${active.name})`,
+        tag: "COPY",
+        run: () => copyWithFeedback(ep.mobileDeepLink),
+      });
+    }
+    if (ep.tailscaleUrl || ep.http) {
+      cmds.push({
+        label: `Copy Mobile Agent URL (${ep.tailscaleUrl || ep.http})`,
+        tag: "COPY",
+        run: () => copyWithFeedback(ep.tailscaleUrl || ep.http),
+      });
+    }
+    if (ep.socket || ep.tcp) {
+      cmds.push({
+        label: `Copy Socket Endpoint (${ep.socket || ep.tcp})`,
+        tag: "COPY",
+        run: () => copyWithFeedback(ep.socket || ep.tcp),
+      });
+    }
   }
   return cmds;
 }
@@ -2707,13 +3000,27 @@ renderCatalog();
 $("tabs").firstElementChild.click();
 setViewMode("graph");
 
-const [provRes, initialProfiles] = await Promise.all([
+$("refreshTailscaleBtn").onclick = async () => {
+  try {
+    tailscaleState = await pi.send(0, "tailscale-state");
+    renderEndpoints();
+    if (viewMode === "graph") renderGraph();
+  } catch {}
+};
+
+const [provRes, initialProfiles, initialTs] = await Promise.all([
   pi.send(0, "providers-state"),
   pi.send(0, "profiles"),
+  pi.send(0, "tailscale-state").catch(() => ({
+    running: false,
+    dnsName: null,
+    routes: [],
+  })),
 ]);
 globalProviders = provRes.providers;
 providerCatalog = provRes.catalog;
 profiles = initialProfiles;
+tailscaleState = initialTs || { running: false, dnsName: null, routes: [] };
 index = profiles.length ? 0 : -1;
 initialized = true;
 render();

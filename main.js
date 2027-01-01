@@ -20,6 +20,7 @@ import {
   saveAgentConfig,
   scaffoldProject,
 } from "./scaffold.js";
+import { discoverTailscaleStateAsync } from "./tailscale-serve.js";
 
 const VALID_MODES = new Set(["stdio", "daemon", "observe"]);
 const validName = (name) =>
@@ -569,6 +570,10 @@ async function launch() {
     if (op === "inspect-project") {
       const dir = String(value?.dir || "").trim();
       return inspectProjectDir(dir);
+    }
+
+    if (op === "tailscale-state") {
+      return discoverTailscaleStateAsync();
     }
 
     if (op === "save-agent-config") {

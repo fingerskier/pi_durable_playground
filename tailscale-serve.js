@@ -1,8 +1,26 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 function defaultExec(cmd, args) {
-  return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return execFileSync(cmd, args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 3000,
+  });
+}
+
+function defaultExecAsync(cmd, args) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      cmd,
+      args,
+      { encoding: "utf8", timeout: 3000 },
+      (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout);
+      },
+    );
+  });
 }
 
 export function validatePort(raw, label = "port") {
@@ -87,6 +105,95 @@ export function buildServeArgs({ httpsPort, localPort, off = false }) {
   }
   const lp = validatePort(localPort, "localPort");
   return ["serve", "--bg", `--https=${hp}`, `http://127.0.0.1:${lp}`];
+}
+
+function extractTailscaleRoutes(identity, serve) {
+  const routes = [];
+  const prefix = `${identity.dnsName}:`;
+  for (const [webKey, webEntry] of Object.entries(serve.Web || {})) {
+    if (!webKey.startsWith(prefix)) continue;
+    const portStr = webKey.slice(prefix.length);
+    const httpsPort = Number(portStr);
+    if (!Number.isInteger(httpsPort) || httpsPort < 1 || httpsPort > 65535) {
+      continue;
+    }
+    if (serve.AllowFunnel?.[webKey]) continue;
+    if (serve.TCP?.[portStr]?.HTTPS !== true) continue;
+    const handlerKeys = Object.keys(webEntry?.Handlers || {});
+    const targetUrl = webEntry?.Handlers?.["/"]?.Proxy || null;
+    if (!targetUrl || handlerKeys.length !== 1) continue;
+    let localPort = null;
+    let localHost = null;
+    try {
+      const u = new URL(targetUrl);
+      const rawHost = u.hostname.replace(/^\[|\]$/g, "");
+      if (
+        u.protocol === "http:" &&
+        (rawHost === "127.0.0.1" || rawHost === "localhost" || rawHost === "::1")
+      ) {
+        localHost = rawHost;
+        localPort = Number(u.port || 80);
+      }
+    } catch {}
+    const httpsUrl =
+      httpsPort === 443
+        ? `https://${identity.dnsName}`
+        : `https://${identity.dnsName}:${httpsPort}`;
+    routes.push({
+      httpsUrl,
+      httpsPort,
+      targetUrl,
+      localHost,
+      localPort,
+    });
+  }
+  return routes;
+}
+
+export function discoverTailscaleState(exec = defaultExec) {
+  try {
+    const identity = parseTailscaleIdentity(
+      exec("tailscale", ["status", "--self", "--json"]),
+    );
+    const serve = parseServeConfig(
+      exec("tailscale", ["serve", "status", "--json"]),
+    );
+    return {
+      running: true,
+      dnsName: identity.dnsName,
+      routes: extractTailscaleRoutes(identity, serve),
+    };
+  } catch {
+    return {
+      running: false,
+      dnsName: null,
+      routes: [],
+    };
+  }
+}
+
+export async function discoverTailscaleStateAsync(
+  execAsync = defaultExecAsync,
+) {
+  try {
+    const [statusRaw, serveRaw] = await Promise.all([
+      execAsync("tailscale", ["status", "--self", "--json"]),
+      execAsync("tailscale", ["serve", "status", "--json"]),
+    ]);
+    const identity = parseTailscaleIdentity(statusRaw);
+    const serve = parseServeConfig(serveRaw);
+    return {
+      running: true,
+      dnsName: identity.dnsName,
+      routes: extractTailscaleRoutes(identity, serve),
+    };
+  } catch {
+    return {
+      running: false,
+      dnsName: null,
+      routes: [],
+    };
+  }
 }
 
 export function configureTailscaleServe({

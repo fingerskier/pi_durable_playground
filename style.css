@@ -1127,6 +1127,54 @@ dialog.cmd-dialog::backdrop {
   background: var(--surface-2);
   border: 1px solid var(--border);
 }
+.endpoint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.endpoint-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.endpoint-row.highlight {
+  border-color: rgba(0, 229, 255, 0.45);
+  background: rgba(0, 229, 255, 0.06);
+}
+.endpoint-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.endpoint-head strong {
+  font: 600 11px var(--mono);
+  letter-spacing: 0.6px;
+  color: #c5dcf0;
+  text-transform: uppercase;
+}
+.endpoint-val {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.endpoint-val code {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: #9beeff;
+}
+.copy-btn {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  font: 600 10.5px var(--mono);
+}
 .catalog-head {
   display: flex;
   align-items: center;
