@@ -51,6 +51,22 @@ test("checkServeRoute distinguishes free, match, and conflict", () => {
     checkServeRoute(cfg, "omarchy.tail1661e1.ts.net", 8443, "http://127.0.0.1:7743").status,
     "conflict",
   );
+
+  // Funnel enabled on matching port must still be treated as conflict
+  const funnelCfg = parseServeConfig({
+    TCP: { "7743": { HTTPS: true } },
+    Web: {
+      "omarchy.tail1661e1.ts.net:7743": {
+        Handlers: { "/": { Proxy: "http://127.0.0.1:7743" } },
+      },
+    },
+    AllowFunnel: { "omarchy.tail1661e1.ts.net:7743": true },
+  });
+  assert.equal(
+    checkServeRoute(funnelCfg, "omarchy.tail1661e1.ts.net", 7743, "http://127.0.0.1:7743")
+      .status,
+    "conflict",
+  );
 });
 
 test("buildServeArgs builds non-destructive background HTTPS serve and off args", () => {
@@ -110,7 +126,24 @@ test("configureTailscaleServe configures free port, verifies readback, and refus
   const again = configureTailscaleServe({ localPort: 7743, exec });
   assert.equal(again.action, "unchanged");
 
-  // Removing route works cleanly
-  const removed = configureTailscaleServe({ httpsPort: 7743, off: true, exec });
+  // Removing an unrelated route without --force is refused
+  assert.throws(
+    () =>
+      configureTailscaleServe({
+        localPort: 7743,
+        httpsPort: 8443,
+        off: true,
+        exec,
+      }),
+    /refusing to remove/i,
+  );
+
+  // Removing our matching route works cleanly
+  const removed = configureTailscaleServe({
+    localPort: 7743,
+    httpsPort: 7743,
+    off: true,
+    exec,
+  });
   assert.equal(removed.action, "removed");
 });

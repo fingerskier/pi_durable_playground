@@ -8,6 +8,7 @@ import {
   existsSync,
   lstatSync,
   readFileSync,
+  realpathSync,
   statSync,
   unlinkSync,
 } from "node:fs";
@@ -599,6 +600,13 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
+const TAILNET_ORIGIN_RE =
+  /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9-]+\.ts\.net(?::\d{1,5})?$/i;
+
+export function isTailnetOrigin(origin) {
+  return typeof origin === "string" && TAILNET_ORIGIN_RE.test(origin);
+}
+
 /**
  * Serve multiple attach/detach Playground clients over HTTP + Server-Sent Events (SSE).
  * Suitable for direct browser / mobile PWA connections (e.g. via Tailscale Serve).
@@ -610,9 +618,10 @@ export async function serveHttp(harness, options = {}) {
     host = "127.0.0.1",
     allowRemote = false,
     token = null,
-    corsOrigin = "*",
+    corsOrigin = null,
     staticDir = null,
     heartbeatMs = 20000,
+    maxSseBufferBytes = 1024 * 1024,
     ...controllerOptions
   } = options;
   if (port === undefined || port === null) {
@@ -626,39 +635,39 @@ export async function serveHttp(harness, options = {}) {
 
   const controller = createController(harness, controllerOptions);
   const sessions = new Map();
-  const resolvedStaticDir = staticDir ? resolve(staticDir) : null;
+  const resolvedStaticDir =
+    staticDir && existsSync(staticDir) ? realpathSync(resolve(staticDir)) : null;
 
   function applyCors(req, res) {
     const reqOrigin = req.headers.origin;
+    let allowedOrigin = null;
     if (typeof corsOrigin === "function") {
-      const allowed = corsOrigin(reqOrigin);
-      if (allowed) res.setHeader("Access-Control-Allow-Origin", allowed);
+      allowedOrigin = corsOrigin(reqOrigin) || null;
     } else if (Array.isArray(corsOrigin)) {
-      if (reqOrigin && corsOrigin.includes(reqOrigin)) {
-        res.setHeader("Access-Control-Allow-Origin", reqOrigin);
-        res.setHeader("Vary", "Origin");
-      }
-    } else if (corsOrigin) {
-      res.setHeader("Access-Control-Allow-Origin", corsOrigin);
+      if (reqOrigin && corsOrigin.includes(reqOrigin)) allowedOrigin = reqOrigin;
+    } else if (typeof corsOrigin === "string" && corsOrigin) {
+      allowedOrigin = corsOrigin;
     }
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader(
-      "Access-Control-Allow-Headers",
-      "Content-Type, Authorization",
-    );
-    if (req.headers["access-control-request-private-network"] === "true") {
-      res.setHeader("Access-Control-Allow-Private-Network", "true");
+    if (allowedOrigin) {
+      res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+      if (allowedOrigin !== "*") res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization",
+      );
+      if (req.headers["access-control-request-private-network"] === "true") {
+        res.setHeader("Access-Control-Allow-Private-Network", "true");
+      }
     }
   }
 
-  function isAuthorized(req, url) {
+  function isAuthorized(req) {
     if (!token) return true;
     const auth = req.headers.authorization || "";
     if (auth.startsWith("Bearer ") && tokensMatch(auth.slice(7).trim(), token)) {
       return true;
     }
-    const queryToken = url.searchParams.get("token");
-    if (queryToken && tokensMatch(queryToken, token)) return true;
     return false;
   }
 
@@ -680,14 +689,21 @@ export async function serveHttp(harness, options = {}) {
       return;
     }
 
-    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    let url;
+    try {
+      url = new URL(req.url || "/", "http://localhost");
+    } catch {
+      sendJson(res, 400, { error: "Malformed request URL" });
+      return;
+    }
 
     if (req.method === "GET" && url.pathname === "/api/health") {
-      const authed = isAuthorized(req, url);
+      const authed = isAuthorized(req);
       sendJson(res, 200, {
         ok: true,
         transport: "http",
         authRequired: Boolean(token),
+        authenticated: authed,
         ...(authed
           ? {
               readOnly: Boolean(controllerOptions.readOnly),
@@ -699,7 +715,7 @@ export async function serveHttp(harness, options = {}) {
     }
 
     if (url.pathname.startsWith("/api/")) {
-      if (!isAuthorized(req, url)) {
+      if (!isAuthorized(req)) {
         sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
@@ -714,23 +730,8 @@ export async function serveHttp(harness, options = {}) {
           "X-Accel-Buffering": "no",
         });
 
-        const sendEvent = (data) => {
-          if (!closed && !res.writableEnded && !res.destroyed) {
-            res.write(`data: ${JSON.stringify(data)}\n\n`);
-          }
-        };
-
-        const heartbeat =
-          heartbeatMs > 0
-            ? setInterval(() => {
-                if (!closed && !res.writableEnded && !res.destroyed) {
-                  res.write(": keepalive\n\n");
-                }
-              }, heartbeatMs)
-            : null;
-        heartbeat?.unref?.();
-
         let clientPromise = null;
+        let heartbeat = null;
         const cleanup = async () => {
           if (closed) return;
           closed = true;
@@ -741,6 +742,30 @@ export async function serveHttp(harness, options = {}) {
             await c?.detach();
           } catch {}
         };
+
+        const sendEvent = (data) => {
+          if (closed || res.writableEnded || res.destroyed) return;
+          if (res.writableLength > maxSseBufferBytes) {
+            res.destroy();
+            cleanup();
+            return;
+          }
+          res.write(`data: ${JSON.stringify(data)}\n\n`);
+        };
+
+        heartbeat =
+          heartbeatMs > 0
+            ? setInterval(() => {
+                if (closed || res.writableEnded || res.destroyed) return;
+                if (res.writableLength > maxSseBufferBytes) {
+                  res.destroy();
+                  cleanup();
+                  return;
+                }
+                res.write(": keepalive\n\n");
+              }, heartbeatMs)
+            : null;
+        heartbeat?.unref?.();
 
         const session = {
           sessionId,
@@ -821,27 +846,44 @@ export async function serveHttp(harness, options = {}) {
     }
 
     if (resolvedStaticDir && (req.method === "GET" || req.method === "HEAD")) {
-      const rel = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
-      const filePath = resolve(resolvedStaticDir, rel);
+      let decodedPath;
+      try {
+        decodedPath = decodeURIComponent(url.pathname);
+      } catch {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Bad request");
+        return;
+      }
+      const rel = decodedPath === "/" ? "index.html" : decodedPath.replace(/^\/+/, "");
+      const candidate = resolve(resolvedStaticDir, rel);
       if (
-        (filePath === resolvedStaticDir ||
-          filePath.startsWith(resolvedStaticDir + sep)) &&
-        existsSync(filePath)
+        (candidate === resolvedStaticDir ||
+          candidate.startsWith(resolvedStaticDir + sep)) &&
+        existsSync(candidate)
       ) {
         try {
-          const st = statSync(filePath);
-          if (st.isFile()) {
-            const ext = extname(filePath).toLowerCase();
-            const mime = MIME_TYPES[ext] || "application/octet-stream";
-            const data = readFileSync(filePath);
-            res.writeHead(200, {
-              "Content-Type": mime,
-              "Content-Length": data.length,
-              "Cache-Control": ext === ".html" || ext === ".js" ? "no-cache" : "public, max-age=3600",
-            });
-            if (req.method === "HEAD") res.end();
-            else res.end(data);
-            return;
+          const realFile = realpathSync(candidate);
+          if (
+            realFile === resolvedStaticDir ||
+            realFile.startsWith(resolvedStaticDir + sep)
+          ) {
+            const st = statSync(realFile);
+            if (st.isFile()) {
+              const ext = extname(realFile).toLowerCase();
+              const mime = MIME_TYPES[ext] || "application/octet-stream";
+              const data = readFileSync(realFile);
+              res.writeHead(200, {
+                "Content-Type": mime,
+                "Content-Length": data.length,
+                "Cache-Control":
+                  ext === ".html" || ext === ".js" || ext === ".css"
+                    ? "no-cache"
+                    : "public, max-age=3600",
+              });
+              if (req.method === "HEAD") res.end();
+              else res.end(data);
+              return;
+            }
           }
         } catch {}
       }

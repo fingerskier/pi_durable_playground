@@ -32,11 +32,17 @@ export function parseTailscaleIdentity(rawJson) {
 }
 
 export function parseServeConfig(rawJson) {
-  if (!rawJson || !String(rawJson).trim()) return { TCP: {}, Web: {} };
+  if (!rawJson || !String(rawJson).trim()) {
+    return { TCP: {}, Web: {}, AllowFunnel: {} };
+  }
   const data = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
   return {
     TCP: data?.TCP && typeof data.TCP === "object" ? data.TCP : {},
     Web: data?.Web && typeof data.Web === "object" ? data.Web : {},
+    AllowFunnel:
+      data?.AllowFunnel && typeof data.AllowFunnel === "object"
+        ? data.AllowFunnel
+        : {},
   };
 }
 
@@ -45,9 +51,17 @@ export function checkServeRoute(serveConfig, dnsName, httpsPort, targetUrl) {
   const webKey = `${dnsName}:${httpsPort}`;
   const webEntry = serveConfig.Web?.[webKey];
   const tcpEntry = serveConfig.TCP?.[portKey];
+  const funnelEnabled = Boolean(serveConfig.AllowFunnel?.[webKey]);
 
-  if (!webEntry && !tcpEntry) {
+  if (!webEntry && !tcpEntry && !funnelEnabled) {
     return { status: "free", existing: null };
+  }
+
+  if (funnelEnabled) {
+    return {
+      status: "conflict",
+      existing: `Tailscale Funnel is enabled on ${webKey}`,
+    };
   }
 
   const rootProxy = webEntry?.Handlers?.["/"]?.Proxy || null;
@@ -79,18 +93,19 @@ export function configureTailscaleServe({
   localPort = 7743,
   httpsPort = localPort,
   off = false,
+  force = false,
   dryRun = false,
   exec = defaultExec,
 } = {}) {
   const hp = validatePort(httpsPort, "httpsPort");
-  const lp = off ? null : validatePort(localPort, "localPort");
+  const lp = validatePort(localPort, "localPort");
   const identity = parseTailscaleIdentity(
     exec("tailscale", ["status", "--self", "--json"]),
   );
   const before = parseServeConfig(
     exec("tailscale", ["serve", "status", "--json"]),
   );
-  const localUrl = lp ? `http://127.0.0.1:${lp}` : null;
+  const localUrl = `http://127.0.0.1:${lp}`;
   const url =
     hp === 443
       ? `https://${identity.dnsName}`
@@ -98,15 +113,20 @@ export function configureTailscaleServe({
   const args = buildServeArgs({ httpsPort: hp, localPort: lp, off });
 
   if (off) {
-    const check = checkServeRoute(before, identity.dnsName, hp, "");
+    const check = checkServeRoute(before, identity.dnsName, hp, localUrl);
     if (check.status === "free") {
       return {
         action: "noop",
         url,
         httpsPort: hp,
-        localPort: null,
+        localPort: lp,
         command: ["tailscale", ...args].join(" "),
       };
+    }
+    if (check.status === "conflict" && !force) {
+      throw new Error(
+        `Refusing to remove Tailscale Serve route on port ${hp}: it points to ${check.existing}, not ${localUrl}. Pass --force to override.`,
+      );
     }
     if (!dryRun) {
       exec("tailscale", args);
@@ -115,7 +135,7 @@ export function configureTailscaleServe({
       action: dryRun ? "dry-run" : "removed",
       url,
       httpsPort: hp,
-      localPort: null,
+      localPort: lp,
       command: ["tailscale", ...args].join(" "),
     };
   }
@@ -189,9 +209,16 @@ Options:
   const localPort = Number(readFlag(argv, "--port") || 7743);
   const httpsPort = Number(readFlag(argv, "--https-port") || localPort);
   const off = argv.includes("--off");
+  const force = argv.includes("--force");
   const dryRun = argv.includes("--dry-run");
   try {
-    const res = configureTailscaleServe({ localPort, httpsPort, off, dryRun });
+    const res = configureTailscaleServe({
+      localPort,
+      httpsPort,
+      off,
+      force,
+      dryRun,
+    });
     console.log(JSON.stringify(res, null, 2));
   } catch (e) {
     console.error("Error:", e.message);

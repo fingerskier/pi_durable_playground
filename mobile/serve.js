@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 
 const MIME = {
@@ -13,7 +13,7 @@ const MIME = {
   ".ico": "image/x-icon",
 };
 
-const staticDir = resolve(import.meta.dirname);
+const staticDir = realpathSync(resolve(import.meta.dirname));
 
 function readFlag(name) {
   const idx = process.argv.indexOf(name);
@@ -34,29 +34,47 @@ const server = createServer((req, res) => {
     res.end("Method not allowed");
     return;
   }
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  const rel = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
-  const filePath = resolve(staticDir, rel);
+  let url;
+  try {
+    url = new URL(req.url || "/", "http://localhost");
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Bad request");
+    return;
+  }
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Bad request");
+    return;
+  }
+  const rel = decodedPath === "/" ? "index.html" : decodedPath.replace(/^\/+/, "");
+  const candidate = resolve(staticDir, rel);
   if (
-    (filePath === staticDir || filePath.startsWith(staticDir + sep)) &&
-    existsSync(filePath)
+    (candidate === staticDir || candidate.startsWith(staticDir + sep)) &&
+    existsSync(candidate)
   ) {
     try {
-      const st = statSync(filePath);
-      if (st.isFile()) {
-        const ext = extname(filePath).toLowerCase();
-        const data = readFileSync(filePath);
-        res.writeHead(200, {
-          "Content-Type": MIME[ext] || "application/octet-stream",
-          "Content-Length": data.length,
-          "Cache-Control":
-            ext === ".html" || ext === ".js" || ext === ".css"
-              ? "no-cache"
-              : "public, max-age=3600",
-        });
-        if (req.method === "HEAD") res.end();
-        else res.end(data);
-        return;
+      const realFile = realpathSync(candidate);
+      if (realFile === staticDir || realFile.startsWith(staticDir + sep)) {
+        const st = statSync(realFile);
+        if (st.isFile()) {
+          const ext = extname(realFile).toLowerCase();
+          const data = readFileSync(realFile);
+          res.writeHead(200, {
+            "Content-Type": MIME[ext] || "application/octet-stream",
+            "Content-Length": data.length,
+            "Cache-Control":
+              ext === ".html" || ext === ".js" || ext === ".css"
+                ? "no-cache"
+                : "public, max-age=3600",
+          });
+          if (req.method === "HEAD") res.end();
+          else res.end(data);
+          return;
+        }
       }
     } catch {}
   }

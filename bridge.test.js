@@ -25,7 +25,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { obj } from "@earendil-works/pi-schema";
 import { FileCredentialStore } from "./auth-store.js";
-import { createController, serveHttp, serveSocket } from "./bridge.js";
+import { createController, isTailnetOrigin, serveHttp, serveSocket } from "./bridge.js";
 
 async function makeHarness(storage = new MemoryStorage(), readOnly = false) {
   const models = createModels();
@@ -401,6 +401,7 @@ test("serveHttp streams SSE events, dispatches commands, enforces token & loopba
   const srv = await serveHttp(harness, {
     port: 0,
     token,
+    corsOrigin: (origin) => (isTailnetOrigin(origin) ? origin : null),
     models: () => models,
     registry,
     defaultAgent: { model: { provider: "faux", modelId: "faux-1" }, maxTurns: 6 },
@@ -411,21 +412,39 @@ test("serveHttp streams SSE events, dispatches commands, enforces token & loopba
 
   const base = `http://127.0.0.1:${srv.address.port}`;
 
-  // Health probe without token reports authRequired without leaking info
+  // Health probe without token reports authRequired + authenticated=false without leaking info
   const hUnauth = await fetch(`${base}/api/health`).then((r) => r.json());
   assert.equal(hUnauth.ok, true);
   assert.equal(hUnauth.authRequired, true);
+  assert.equal(hUnauth.authenticated, false);
   assert.equal(hUnauth.info, undefined);
 
-  // Health probe with token returns info
-  const hAuth = await fetch(`${base}/api/health`, {
-    headers: { Authorization: `Bearer ${token}` },
-  }).then((r) => r.json());
+  // Health probe with token returns authenticated=true and info
+  const hAuthRes = await fetch(`${base}/api/health`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Origin: "https://omarchy.tail1661e1.ts.net:7743",
+    },
+  });
+  assert.equal(
+    hAuthRes.headers.get("access-control-allow-origin"),
+    "https://omarchy.tail1661e1.ts.net:7743",
+  );
+  const hAuth = await hAuthRes.json();
+  assert.equal(hAuth.authenticated, true);
   assert.equal(hAuth.info.agentName, "http-demo");
 
-  // Unauthorized SSE & command rejected
+  // Non-tailnet origin does not receive CORS allow-origin
+  const evilOriginRes = await fetch(`${base}/api/health`, {
+    headers: { Origin: "https://evil.example" },
+  });
+  assert.equal(evilOriginRes.headers.get("access-control-allow-origin"), null);
+
+  // Unauthorized SSE (including ?token= in URL) & command rejected
   const badSse = await fetch(`${base}/api/events`);
   assert.equal(badSse.status, 401);
+  const queryTokenSse = await fetch(`${base}/api/events?token=${encodeURIComponent(token)}`);
+  assert.equal(queryTokenSse.status, 401);
   const badCmd = await fetch(`${base}/api/command`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -440,8 +459,10 @@ test("serveHttp streams SSE events, dispatches commands, enforces token & loopba
   const traversalRes = await fetch(`${base}/../package.json`);
   assert.equal(traversalRes.status, 404);
 
-  // Connect client 1 via SSE (?token=) and send a prompt
-  const c1 = await openSse(`${base}/api/events?token=${encodeURIComponent(token)}`);
+  // Connect client 1 via SSE (Authorization: Bearer header) and send a prompt
+  const c1 = await openSse(`${base}/api/events`, {
+    Authorization: `Bearer ${token}`,
+  });
   t.after(() => c1.close());
   const ready = await c1.waitFor((m) => m.ready === true && m.sessionId);
 

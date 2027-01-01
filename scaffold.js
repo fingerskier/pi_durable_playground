@@ -73,6 +73,19 @@ export function normalizeAgentConfig(raw) {
     Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535
       ? rawPort
       : 4123;
+  const rawHttpPort = src.transport?.httpPort;
+  const httpPort =
+    rawHttpPort !== undefined &&
+    rawHttpPort !== null &&
+    Number.isInteger(Number(rawHttpPort)) &&
+    Number(rawHttpPort) >= 1 &&
+    Number(rawHttpPort) <= 65535
+      ? Number(rawHttpPort)
+      : undefined;
+  const httpHost =
+    typeof src.transport?.httpHost === "string" && src.transport.httpHost.trim()
+      ? src.transport.httpHost.trim()
+      : undefined;
 
   const providers = Array.isArray(src.models?.providers)
     ? [
@@ -164,6 +177,8 @@ export function normalizeAgentConfig(raw) {
       socketPath,
       host: tcpHost,
       port: tcpPort,
+      ...(httpPort !== undefined ? { httpPort } : {}),
+      ...(httpHost !== undefined ? { httpHost } : {}),
     },
     models: {
       default: { provider: defaultProvider, modelId: defaultModelId },
@@ -578,7 +593,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { FileCredentialStore } from "./auth-store.js";
-import { serveHttp, serveSocket, serveStdio } from "./bridge.js";
+import { isTailnetOrigin, serveHttp, serveSocket, serveStdio } from "./bridge.js";
 
 const rootDir = import.meta.dirname;
 const configPath = join(rootDir, "agent.config.json");
@@ -726,10 +741,14 @@ if (process.argv.includes("--stdio") || config.transport?.mode === "stdio") {
 
   if (Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535) {
     const httpHost = process.env.PI_HTTP_HOST || transport.httpHost || "127.0.0.1";
+    const corsOrigin = process.env.PI_HTTP_CORS_ORIGIN
+      ? process.env.PI_HTTP_CORS_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean)
+      : (origin) => (isTailnetOrigin(origin) ? origin : null);
     const httpSrv = await serveHttp(harness, {
       host: httpHost,
       port: httpPort,
       token: process.env.PI_HTTP_TOKEN || null,
+      corsOrigin,
       ...bridgeOptions,
     });
     servers.push(httpSrv);

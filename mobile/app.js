@@ -54,10 +54,12 @@ const app = {
   agents: loadAgents(),
   activeId: localStorage.getItem(ACTIVE_KEY) || null,
   tab: "chat",
+  preferredConvId: null,
+  sending: false,
   conn: {
     status: "Offline", // Offline | Connecting | Online | Error
     sessionId: null,
-    es: null,
+    abortCtrl: null,
     reconnectTimer: null,
     backoffMs: 1000,
     view: null,
@@ -86,15 +88,16 @@ function activeAgent() {
   return app.agents.find((a) => a.id === app.activeId) || null;
 }
 
-function resetConnState() {
+function resetConnState(preserveConv = false) {
   if (app.conn.reconnectTimer) {
     clearTimeout(app.conn.reconnectTimer);
     app.conn.reconnectTimer = null;
   }
-  if (app.conn.es) {
-    app.conn.es.close();
-    app.conn.es = null;
+  if (app.conn.abortCtrl) {
+    app.conn.abortCtrl.abort();
+    app.conn.abortCtrl = null;
   }
+  if (!preserveConv) app.preferredConvId = null;
   app.conn.status = "Offline";
   app.conn.sessionId = null;
   app.conn.view = null;
@@ -106,8 +109,33 @@ function resetConnState() {
   app.conn.error = "";
 }
 
-function connectActive() {
-  resetConnState();
+function handleServerEvent(data) {
+  if (data.sessionId) app.conn.sessionId = data.sessionId;
+  if ("view" in data) app.conn.view = data.view;
+  if ("id" in data) app.conn.id = data.id;
+  if ("conversations" in data) app.conn.conversations = data.conversations || [];
+  if ("graph" in data) app.conn.graph = data.graph;
+  if ("models" in data) app.conn.models = data.models || [];
+  if ("runtimeOptions" in data) app.conn.runtimeOptions = data.runtimeOptions;
+  if (data.error) showToast(data.error);
+  if (data.ready) {
+    app.conn.status = "Online";
+    app.conn.error = "";
+    if (
+      app.preferredConvId !== null &&
+      app.preferredConvId !== app.conn.id &&
+      app.conn.conversations.some((c) => c.id === app.preferredConvId)
+    ) {
+      sendCommand("select", app.preferredConvId).catch(() => {});
+    } else if (app.conn.id !== null) {
+      app.preferredConvId = app.conn.id;
+    }
+  }
+  render();
+}
+
+function connectActive(preserveConv = false) {
+  resetConnState(preserveConv);
   const agent = activeAgent();
   if (!agent) {
     render();
@@ -116,52 +144,60 @@ function connectActive() {
   app.conn.status = "Connecting";
   render();
 
-  const url = new URL(`${agent.url}/api/events`);
-  if (agent.token) url.searchParams.set("token", agent.token);
+  const abortCtrl = new AbortController();
+  app.conn.abortCtrl = abortCtrl;
+  const headers = { Accept: "text/event-stream" };
+  if (agent.token) headers.Authorization = `Bearer ${agent.token}`;
 
-  const es = new EventSource(url.toString());
-  app.conn.es = es;
-
-  es.onopen = () => {
-    app.conn.backoffMs = 1000;
-  };
-
-  es.onmessage = (event) => {
-    let data;
+  (async () => {
     try {
-      data = JSON.parse(event.data);
-    } catch {
-      return;
+      const res = await fetch(`${agent.url}/api/events`, {
+        headers,
+        signal: abortCtrl.signal,
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(
+          res.status === 401 ? "Unauthorized (check Bearer token)" : `HTTP ${res.status}`,
+        );
+      }
+      app.conn.backoffMs = 1000;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (app.conn.abortCtrl !== abortCtrl) return;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) !== -1) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          for (const line of block.split("\n")) {
+            if (!line.startsWith("data: ")) continue;
+            try {
+              handleServerEvent(JSON.parse(line.slice(6)));
+            } catch {}
+          }
+        }
+      }
+      throw new Error("Stream closed");
+    } catch (err) {
+      if (abortCtrl.signal.aborted || app.conn.abortCtrl !== abortCtrl) return;
+      app.conn.abortCtrl = null;
+      app.conn.sessionId = null;
+      app.conn.status = "Error";
+      app.conn.error = err?.message
+        ? `${err.message} — retrying…`
+        : "Disconnected — retrying…";
+      render();
+      const delay = app.conn.backoffMs;
+      app.conn.backoffMs = Math.min(app.conn.backoffMs * 2, 15000);
+      app.conn.reconnectTimer = setTimeout(() => {
+        if (activeAgent()?.id === agent.id) connectActive(true);
+      }, delay);
     }
-    if (data.sessionId) app.conn.sessionId = data.sessionId;
-    if (data.ready) {
-      app.conn.status = "Online";
-      app.conn.error = "";
-    }
-    if ("view" in data) app.conn.view = data.view;
-    if ("id" in data) app.conn.id = data.id;
-    if ("conversations" in data) app.conn.conversations = data.conversations || [];
-    if ("graph" in data) app.conn.graph = data.graph;
-    if ("models" in data) app.conn.models = data.models || [];
-    if ("runtimeOptions" in data) app.conn.runtimeOptions = data.runtimeOptions;
-    if (data.error) showToast(data.error);
-    render();
-  };
-
-  es.onerror = () => {
-    if (app.conn.es !== es) return;
-    es.close();
-    app.conn.es = null;
-    app.conn.sessionId = null;
-    app.conn.status = "Error";
-    app.conn.error = "Disconnected — retrying…";
-    render();
-    const delay = app.conn.backoffMs;
-    app.conn.backoffMs = Math.min(app.conn.backoffMs * 2, 15000);
-    app.conn.reconnectTimer = setTimeout(() => {
-      if (activeAgent()?.id === agent.id) connectActive();
-    }, delay);
-  };
+  })();
 }
 
 async function sendCommand(op, value) {
@@ -257,8 +293,9 @@ function render() {
   // Composer controls
   const canPrompt = online && !readOnly && Boolean(c.id);
   $("promptInput").disabled = !canPrompt;
-  $("sendBtn").disabled = !canPrompt;
+  $("sendBtn").disabled = !canPrompt || app.sending;
   $("steerBtn").hidden = !(canPrompt && running);
+  $("steerBtn").disabled = app.sending;
   $("abortBtn").hidden = !(canPrompt && running);
 
   // Tasks badge
@@ -473,7 +510,10 @@ for (const btn of document.querySelectorAll(".tab")) {
 
 $("convSelect").onchange = (e) => {
   const id = Number(e.target.value);
-  if (Number.isInteger(id)) sendCommand("select", id).catch(() => {});
+  if (Number.isInteger(id)) {
+    app.preferredConvId = id;
+    sendCommand("select", id).catch(() => {});
+  }
 };
 
 $("promptInput").addEventListener("input", (e) => {
@@ -482,23 +522,34 @@ $("promptInput").addEventListener("input", (e) => {
   elInput.style.height = Math.min(elInput.scrollHeight, 140) + "px";
 });
 
-$("composer").onsubmit = async (e) => {
-  e.preventDefault();
+async function submitPrompt(op) {
   const input = $("promptInput");
   const text = input.value.trim();
-  if (!text) return;
-  input.value = "";
-  input.style.height = "auto";
-  await sendCommand("send", text).catch(() => {});
+  if (!text) {
+    if (op === "steer") showToast("Type a steer message first.");
+    return;
+  }
+  app.sending = true;
+  render();
+  try {
+    await sendCommand(op, text);
+    input.value = "";
+    input.style.height = "auto";
+  } catch {
+    // Draft preserved on failure; toast already shown by sendCommand
+  } finally {
+    app.sending = false;
+    render();
+  }
+}
+
+$("composer").onsubmit = async (e) => {
+  e.preventDefault();
+  await submitPrompt("send");
 };
 
 $("steerBtn").onclick = async () => {
-  const input = $("promptInput");
-  const text = input.value.trim();
-  if (!text) return showToast("Type a steer message first.");
-  input.value = "";
-  input.style.height = "auto";
-  await sendCommand("steer", text).catch(() => {});
+  await submitPrompt("steer");
 };
 
 $("abortBtn").onclick = () => sendCommand("abort").catch(() => {});
@@ -544,10 +595,13 @@ $("testAgentBtn").onclick = async () => {
     const token = $("newAgentToken").value.trim();
     fb.textContent = "Testing…";
     const health = await probeAgent(url, token);
-    fb.textContent =
-      health.authRequired && !token
-        ? "Reachable, but requires a Bearer token."
-        : `Connected ✓ (${health.readOnly ? "read-only" : "read-write"})`;
+    if (health.authRequired && !health.authenticated) {
+      fb.textContent = token
+        ? "Reachable, but Bearer token was rejected."
+        : "Reachable, but requires a Bearer token.";
+    } else {
+      fb.textContent = `Connected ✓ (${health.readOnly ? "read-only" : "read-write"})`;
+    }
   } catch (e) {
     fb.textContent = "Failed: " + e.message;
   }
