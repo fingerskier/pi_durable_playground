@@ -2393,8 +2393,13 @@ $("moduleNewExt").onclick = () => {
 };
 $("power").onclick = () => run(state().status === "Online" ? "close" : "start");
 $("syncBtn").onclick = async () => {
-  if (index >= 0 && state().status === "Online") {
-    run("sync");
+  error("");
+  if (index >= 0) {
+    if (state().status === "Online") {
+      run("list");
+    }
+    inspectedDir = "";
+    refreshProjectMeta(profiles[index]);
   }
   try {
     tailscaleState = await pi.send(0, "tailscale-state");
