@@ -417,28 +417,55 @@ pi.listen((i, data) => {
 });
 
 function sidebar() {
-  $("instances").replaceChildren(
-    ...profiles.map((p, i) => {
-      const st = states[i] || {};
-      const active = st.runningConfig || p;
-      const warn = st.pendingRestart
-        ? "Restart"
-        : st.codeChanged
-          ? "Code changed"
-          : "";
-      const b = button(active.name, () => selectInstance(i), i === index);
-      const flags = [
-        MODE_LABELS[active.mode] || active.mode,
-        active.host || "Local",
-        st.status || "Offline",
-        warn,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      b.append(el("small", flags));
-      return b;
-    }),
-  );
+  const instBox = $("instances");
+  if (!profiles.length) {
+    instBox.replaceChildren(
+      el("small", "No agents yet — scaffold or connect one below.", "pop-head"),
+    );
+  } else {
+    instBox.replaceChildren(
+      ...profiles.map((p, i) => {
+        const st = states[i] || {};
+        const active = st.runningConfig || p;
+        const online = st.status === "Online";
+        const warn = st.pendingRestart
+          ? "Restart"
+          : st.codeChanged
+            ? "Code changed"
+            : "";
+        const dotCls =
+          st.pendingRestart || st.codeChanged
+            ? "warn"
+            : online
+              ? "online"
+              : "idle";
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = i === index ? "active" : "";
+        b.onclick = () => {
+          closeAgentPicker();
+          selectInstance(i);
+        };
+        const left = el("span", "");
+        left.append(
+          el("strong", active.name),
+          el(
+            "small",
+            [
+              MODE_LABELS[active.mode] || active.mode,
+              active.host || "Local",
+              st.status || "Offline",
+              warn,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        );
+        b.append(left, el("span", "", "dot " + dotCls));
+        return b;
+      }),
+    );
+  }
   const s = state();
   $("threads").replaceChildren(
     ...(s.conversations || []).map((c) =>
@@ -526,23 +553,17 @@ function drawGraphEdges() {
     const tRect = node.getBoundingClientRect();
     const x2 = tRect.left - stageRect.left + stage.scrollLeft;
     const y2 = tRect.top + tRect.height / 2 - stageRect.top + stage.scrollTop;
-    const dx = Math.max(28, (x2 - x1) * 0.45);
+    const midX = Math.round((x1 + x2) / 2);
     const path = document.createElementNS(ns, "path");
-    path.setAttribute(
-      "d",
-      `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
-    );
-    path.setAttribute("fill", "none");
-    path.setAttribute(
-      "stroke",
-      node.classList.contains("active-conv") ? "#72cca5" : "#3a4959",
-    );
-    path.setAttribute(
-      "stroke-width",
-      node.classList.contains("active-conv") ? "2" : "1.5",
-    );
-    if (node.classList.contains("child-conv"))
-      path.setAttribute("stroke-dasharray", "4 4");
+    path.setAttribute("d", `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`);
+    const cls = [
+      "pcb-trace",
+      node.classList.contains("active-conv") ? "" : "dim",
+      node.classList.contains("child-conv") ? "broken" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    path.setAttribute("class", cls);
     svg.append(path);
   }
 }
@@ -796,39 +817,48 @@ function drawModuleEdges() {
     hubRect.top + hubRect.height / 2 - stageRect.top + stage.scrollTop;
   const ns = "http://www.w3.org/2000/svg";
 
-  const drawCurve = (x1, y1, x2, y2, active, dashed) => {
-    const dx = Math.max(22, Math.abs(x2 - x1) * 0.45);
+  const drawTrace = (x1, y1, x2, y2, cls) => {
+    const midX = Math.round((x1 + x2) / 2);
     const path = document.createElementNS(ns, "path");
-    path.setAttribute(
-      "d",
-      `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
-    );
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", active ? "#72cca5" : "#3a4959");
-    path.setAttribute("stroke-width", active ? "2" : "1.5");
-    if (dashed) path.setAttribute("stroke-dasharray", "4 4");
+    path.setAttribute("d", `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`);
+    path.setAttribute("class", "pcb-trace" + (cls ? " " + cls : ""));
     svg.append(path);
   };
 
-  for (const node of $("modInfra").querySelectorAll(".node-card[data-mod-id]")) {
+  const usableSpan = Math.max(0, hubRect.height - 28);
+  const attachOffset = (idx, total) => {
+    if (total <= 1) return 0;
+    const step = Math.min(18, usableSpan / (total - 1));
+    return (idx - (total - 1) / 2) * step;
+  };
+
+  const infraNodes = [...$("modInfra").querySelectorAll(".node-card[data-mod-id]")];
+  infraNodes.forEach((node, idx) => {
     const r = node.getBoundingClientRect();
     const x1 = r.right - stageRect.left + stage.scrollLeft;
     const y1 = r.top + r.height / 2 - stageRect.top + stage.scrollTop;
-    drawCurve(x1, y1, hubLeftX, hubMidY, node.classList.contains("selected"), false);
-  }
-  for (const node of $("modExts").querySelectorAll(".node-card[data-mod-id]")) {
+    const offset = attachOffset(idx, infraNodes.length);
+    const selected = node.classList.contains("selected");
+    const cls =
+      node.dataset.modId === "models"
+        ? "amber"
+        : selected
+          ? ""
+          : "dim";
+    drawTrace(x1, y1, hubLeftX, hubMidY + offset, cls);
+  });
+
+  const extNodes = [...$("modExts").querySelectorAll(".node-card[data-mod-id]")];
+  extNodes.forEach((node, idx) => {
     const r = node.getBoundingClientRect();
     const x2 = r.left - stageRect.left + stage.scrollLeft;
     const y2 = r.top + r.height / 2 - stageRect.top + stage.scrollTop;
-    drawCurve(
-      hubRightX,
-      hubMidY,
-      x2,
-      y2,
-      node.classList.contains("selected"),
-      node.classList.contains("disabled-mod"),
-    );
-  }
+    const offset = attachOffset(idx, extNodes.length);
+    const broken = node.classList.contains("disabled-mod");
+    const selected = node.classList.contains("selected");
+    const cls = broken ? "broken" : selected ? "" : "dim";
+    drawTrace(hubRightX, hubMidY + offset, x2, y2, cls);
+  });
 }
 
 function saveConfigPatch(patchFn, feedbackMsg) {
@@ -1090,17 +1120,25 @@ function renderModuleGraph(force = false) {
     );
     const actions = el("div", "", "node-actions");
     if (projectMeta.hasAgentConfig && projectMeta.agentConfig && mod.autoLoaded) {
-      actions.append(
-        button(mod.enabled ? "Disable" : "Enable", (e) => {
-          e.stopPropagation();
-          saveConfigPatch((c) => {
-            const set = new Set(c.extensions?.disabled || []);
-            if (mod.enabled) set.add(mod.file);
-            else set.delete(mod.file);
-            c.extensions = { disabled: [...set] };
-          }, `${mod.file} ${mod.enabled ? "disabled" : "enabled"} in agent.config.json.`);
-        }),
-      );
+      const wrap = el("div", "", "breaker-wrap" + (mod.enabled ? "" : " off"));
+      const lbl = el("span", mod.enabled ? "CLOSED (ON)" : "OPEN (OFF)");
+      const brk = document.createElement("button");
+      brk.type = "button";
+      brk.className = "breaker" + (mod.enabled ? "" : " off");
+      brk.title = mod.enabled
+        ? `Disable ${mod.file} (open circuit)`
+        : `Enable ${mod.file} (close circuit)`;
+      brk.onclick = (e) => {
+        e.stopPropagation();
+        saveConfigPatch((c) => {
+          const set = new Set(c.extensions?.disabled || []);
+          if (mod.enabled) set.add(mod.file);
+          else set.delete(mod.file);
+          c.extensions = { disabled: [...set] };
+        }, `${mod.file} ${mod.enabled ? "disabled" : "enabled"} in agent.config.json.`);
+      };
+      wrap.append(lbl, brk);
+      actions.append(wrap);
     }
     actions.append(
       button("Edit in Pi CLI", (e) => {
@@ -1695,6 +1733,9 @@ function render() {
   if (!profile) {
     $("title").textContent = "No instance selected";
     $("status").textContent = "Add an external project or scaffold a new one";
+    $("agentDot").className = "dot idle";
+    $("dockTasksPill").textContent = "● 0 Tasks";
+    $("dockTasksPill").classList.remove("has-tasks");
     $("restartBadge").hidden = true;
     $("codeBadge").hidden = true;
     $("restartBtn").hidden = true;
@@ -1721,6 +1762,8 @@ function render() {
     agent = docs["pi.agent"] || {};
 
   $("title").textContent = active.name + (s.id ? " / #" + s.id : "");
+  $("agentDot").className =
+    "dot " + (needsAttention ? "warn" : online ? "online" : "idle");
   $("restartBadge").hidden = !s.pendingRestart;
   $("codeBadge").hidden = !s.codeChanged;
   $("restartBtn").hidden = !needsAttention || !online || busyPower;
@@ -1959,6 +2002,9 @@ function render() {
   if (bottom || convChanged) log.scrollTop = log.scrollHeight;
 
   const tasks = Object.values(s.graph?.tasks || {});
+  $("dockTasksPill").textContent =
+    `● ${tasks.length} Task${tasks.length === 1 ? "" : "s"}`;
+  $("dockTasksPill").classList.toggle("has-tasks", tasks.length > 0);
   $("tasks").replaceChildren(
     ...tasks.map((t) =>
       button("Cancel #" + t.id + " · " + t.kind, () => run("cancel", t.id)),
@@ -2038,10 +2084,16 @@ function openScaffoldDialog() {
   $("scaffoldDialog").showModal();
 }
 
-$("add").onclick = openAddDialog;
+$("add").onclick = () => {
+  closeAgentPicker();
+  openAddDialog();
+};
 $("graphAdd").onclick = openAddDialog;
 $("cancelAdd").onclick = () => $("addDialog").close();
-$("scaffoldBtn").onclick = openScaffoldDialog;
+$("scaffoldBtn").onclick = () => {
+  closeAgentPicker();
+  openScaffoldDialog();
+};
 $("graphScaffold").onclick = openScaffoldDialog;
 $("cancelScaf").onclick = () => $("scaffoldDialog").close();
 
@@ -2382,6 +2434,267 @@ for (const tab of $("tabs").children)
       $(t.dataset.tab).hidden = t !== tab;
     }
   };
+
+/* --- Hybrid PCB Command Deck Controls --- */
+function toggleAgentPicker(force) {
+  const pop = $("agentPopover");
+  const next = force !== undefined ? force : pop.hidden;
+  pop.hidden = !next;
+  $("agentBadge").setAttribute("aria-expanded", String(next));
+}
+function closeAgentPicker() {
+  toggleAgentPicker(false);
+}
+$("agentBadge").onclick = (e) => {
+  e.stopPropagation();
+  toggleAgentPicker();
+};
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".agent-picker-wrap")) closeAgentPicker();
+});
+
+function setAdvancedMode(on) {
+  document.body.classList.toggle("advanced", on);
+  $("btnSimple").classList.toggle("active", !on);
+  $("btnAdv").classList.toggle("active", on);
+  try {
+    localStorage.setItem("pi-studio-advanced", on ? "1" : "0");
+  } catch {}
+}
+$("btnSimple").onclick = () => setAdvancedMode(false);
+$("btnAdv").onclick = () => setAdvancedMode(true);
+try {
+  setAdvancedMode(localStorage.getItem("pi-studio-advanced") === "1");
+} catch {
+  setAdvancedMode(false);
+}
+
+function setInspectorOpen(open) {
+  $("right").hidden = !open;
+  $("inspectorToggle").textContent = open ? "Inspector ▸" : "◂ Inspector";
+  try {
+    localStorage.setItem("pi-studio-inspector", open ? "1" : "0");
+  } catch {}
+  if (viewMode === "graph") scheduleEdges();
+  if (viewMode === "modules") scheduleModuleEdges();
+}
+$("inspectorToggle").onclick = () => setInspectorOpen($("right").hidden);
+try {
+  const savedIns = localStorage.getItem("pi-studio-inspector");
+  setInspectorOpen(savedIns !== "0");
+} catch {
+  setInspectorOpen(true);
+}
+
+function showDockTab(tabName) {
+  for (const btn of $("dockTabs").children) {
+    const active = btn.dataset.dock === tabName;
+    btn.classList.toggle("active", active);
+    $(btn.dataset.dock).hidden = !active;
+  }
+}
+function openDock(tabName) {
+  $("bottomDock").hidden = false;
+  showDockTab(tabName);
+  if (viewMode === "graph") scheduleEdges();
+  if (viewMode === "modules") scheduleModuleEdges();
+}
+function closeDock() {
+  $("bottomDock").hidden = true;
+  if (viewMode === "graph") scheduleEdges();
+  if (viewMode === "modules") scheduleModuleEdges();
+}
+for (const btn of $("dockTabs").children) {
+  btn.onclick = () => showDockTab(btn.dataset.dock);
+}
+$("closeDock").onclick = closeDock;
+$("dockTasksPill").onclick = () => openDock("Tasks");
+$("dockInspectPill").onclick = () => openDock("Inspect");
+$("dockGuidePill").onclick = () => openDock("Guide");
+
+/* Holographic Command Drawer (⌘K / Ctrl+K) */
+let cmdItems = [];
+let cmdActiveIdx = 0;
+let cmdPrevFocus = null;
+
+function buildCommands() {
+  const cmds = [];
+  profiles.forEach((p, i) => {
+    const st = states[i] || {};
+    cmds.push({
+      label: `Switch agent: ${p.name}`,
+      tag: st.status || "Offline",
+      run: () => selectInstance(i),
+    });
+  });
+  cmds.push(
+    { label: "New Agent (Scaffold Pi.Durable project)", tag: "NEW", run: openScaffoldDialog },
+    { label: "Connect Existing Instance…", tag: "ADD", run: openAddDialog },
+    { label: "View Fleet Topology", tag: "VIEW", run: () => setViewMode("graph") },
+    { label: "View Module Circuit Board", tag: "VIEW", run: () => setViewMode("modules") },
+    { label: "View Conversation / Chat", tag: "VIEW", run: () => setViewMode("conversation") },
+    { label: "Open Tasks Dock", tag: "DOCK", run: () => openDock("Tasks") },
+    { label: "Open Raw Inspect Dock", tag: "DOCK", run: () => openDock("Inspect") },
+    { label: "Open SDK Guide Dock", tag: "DOCK", run: () => openDock("Guide") },
+    {
+      label: document.body.classList.contains("advanced")
+        ? "Switch to Simple Mode"
+        : "Switch to Advanced Mode",
+      tag: "MODE",
+      run: () => setAdvancedMode(!document.body.classList.contains("advanced")),
+    },
+    {
+      label: $("right").hidden ? "Show Inspector Panel" : "Hide Inspector Panel",
+      tag: "UI",
+      run: () => setInspectorOpen($("right").hidden),
+    },
+    { label: "Configure Global Providers & OAuth", tag: "AUTH", run: openProvidersDialog },
+  );
+  if (index >= 0) {
+    const p = profiles[index];
+    const s = state();
+    const active = s.runningConfig || p;
+    const online = s.status === "Online";
+    const busyPower = ["Starting", "Stopping"].includes(s.status);
+    const readOnly = Boolean(s.runtimeOptions?.readOnly || active.mode === "observe");
+    if (!busyPower) {
+      cmds.push({
+        label: `${actionVerb(active.mode, online)} ${active.name}`,
+        tag: "POWER",
+        run: () => run(online ? "close" : "start"),
+      });
+    }
+    if (online && !busyPower) {
+      cmds.push({
+        label: `${active.mode === "daemon" ? "Reconnect" : "Restart"} ${active.name}`,
+        tag: "POWER",
+        run: () => run("restart"),
+      });
+    }
+    if (online && !readOnly) {
+      cmds.push({
+        label: "New Conversation",
+        tag: "CHAT",
+        run: () => {
+          setViewMode("conversation");
+          run("new");
+        },
+      });
+      if (s.id) {
+        cmds.push({
+          label: "Compact Conversation Context",
+          tag: "CHAT",
+          run: () => run("compact", $("note").value),
+        });
+      }
+    }
+    if (p.projectDir || p.dbPath) {
+      cmds.push({
+        label: `Open ${active.name} in Pi CLI terminal`,
+        tag: "CLI",
+        run: () => run("open-terminal", {}),
+      });
+    }
+  }
+  return cmds;
+}
+
+function renderCommands() {
+  const q = $("cmdInput").value.trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/) : [];
+  cmdItems = buildCommands().filter((c) => {
+    if (!tokens.length) return true;
+    const hay = (c.label + " " + c.tag).toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
+  cmdActiveIdx = Math.min(cmdActiveIdx, Math.max(0, cmdItems.length - 1));
+  const list = $("cmdList");
+  if (!cmdItems.length) {
+    list.replaceChildren(el("small", "No matching commands.", "pop-head"));
+    return;
+  }
+  let activeBtn = null;
+  list.replaceChildren(
+    ...cmdItems.map((c, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "palette-item" + (i === cmdActiveIdx ? " active" : "");
+      if (i === cmdActiveIdx) activeBtn = b;
+      b.append(el("span", c.label), el("small", c.tag));
+      b.onclick = () => {
+        closeCmdPalette();
+        c.run();
+      };
+      return b;
+    }),
+  );
+  if (activeBtn) activeBtn.scrollIntoView({ block: "nearest" });
+}
+
+function openCmdPalette() {
+  const dlg = $("cmdPalette");
+  if (dlg.open) return;
+  closeAgentPicker();
+  cmdPrevFocus = document.activeElement;
+  dlg.showModal();
+  $("cmdInput").value = "";
+  cmdActiveIdx = 0;
+  renderCommands();
+  $("cmdInput").focus();
+}
+function closeCmdPalette() {
+  const dlg = $("cmdPalette");
+  if (dlg.open) dlg.close();
+}
+
+$("cmdPalette").addEventListener("close", () => {
+  if (cmdPrevFocus && typeof cmdPrevFocus.focus === "function") {
+    cmdPrevFocus.focus();
+  }
+  cmdPrevFocus = null;
+});
+$("cmdTrigger").onclick = openCmdPalette;
+$("statusCmdBtn").onclick = openCmdPalette;
+$("cmdPalette").onclick = (e) => {
+  if (e.target === $("cmdPalette")) closeCmdPalette();
+};
+$("cmdInput").oninput = () => {
+  cmdActiveIdx = 0;
+  renderCommands();
+};
+$("cmdInput").onkeydown = (e) => {
+  if (e.isComposing || !cmdItems.length) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    cmdActiveIdx = (cmdActiveIdx + 1) % cmdItems.length;
+    renderCommands();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    cmdActiveIdx = (cmdActiveIdx - 1 + cmdItems.length) % cmdItems.length;
+    renderCommands();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const chosen = cmdItems[cmdActiveIdx];
+    if (chosen) {
+      closeCmdPalette();
+      chosen.run();
+    }
+  }
+};
+
+window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    const openOther = [...document.querySelectorAll("dialog[open]")].some(
+      (d) => d.id !== "cmdPalette",
+    );
+    if (openOther) return;
+    e.preventDefault();
+    if (!$("cmdPalette").open) openCmdPalette();
+    else closeCmdPalette();
+  } else if (e.key === "Escape") {
+    if (!$("agentPopover").hidden) closeAgentPicker();
+  }
+});
 
 window.addEventListener("resize", () => {
   if (viewMode === "graph") scheduleEdges();

@@ -6,261 +6,408 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; object-src 'none'; base-uri 'none'"
     />
-    <title>Pi Durable Playground</title>
+    <title>Pi Durable Studio</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <aside>
-      <h2><b>π</b> Durable <small>STUDIO</small></h2>
-      <header>
-        INSTANCES
-        <span class="row">
-          <button id="scaffoldBtn" title="Scaffold new Pi.Durable project">
-            ⚡
+    <header class="hud">
+      <div class="hud-group hud-left">
+        <div class="agent-picker-wrap">
+          <button
+            type="button"
+            class="agent-badge"
+            id="agentBadge"
+            aria-haspopup="true"
+            aria-expanded="false"
+            title="Switch agent or create a new one"
+          >
+            <span class="pi-chip">π</span>
+            <span class="badge-text">
+              <span class="badge-name">
+                <span class="dot idle" id="agentDot"></span>
+                <strong id="title">No instance selected</strong>
+              </span>
+              <small id="status" class="badge-meta"
+                >Add an external project or scaffold a new one</small
+              >
+            </span>
+            <span class="chev">▾</span>
           </button>
-          <button id="add" title="Add external instance">＋</button>
-        </span>
-      </header>
-      <nav id="instances"></nav>
-      <header>
-        CONVERSATIONS<button id="new" title="Create conversation">＋</button>
-      </header>
-      <nav id="threads"></nav>
-      <footer class="side-footer">
-        <button id="providersBtn" class="wide">⚙ Global Providers</button>
-        <small>PI DURABLE · 1.12.0</small>
-      </footer>
-    </aside>
-    <main>
-      <header>
-        <section>
-          <div class="title-row">
-            <strong id="title">No instance selected</strong>
-            <span id="restartBadge" class="pill warn" hidden
-              >Restart to apply</span
-            >
-            <span id="codeBadge" class="pill warn" hidden>Code changed</span>
-          </div>
-          <small id="status"></small>
-        </section>
-        <div class="row">
-          <div class="segmented" id="modeSwitch">
-            <button id="modeGraph" class="active">Fleet</button>
-            <button id="modeModules">Modules</button>
-            <button id="modeConv">Conversation</button>
-          </div>
-          <button id="piCliBtn" title="Open Pi CLI in project directory" hidden>
-            Edit in Pi CLI
-          </button>
-          <button id="restartBtn" class="warn-btn" hidden>Restart</button>
-          <button id="remove" hidden>Remove</button>
-          <button id="power" hidden></button>
-        </div>
-      </header>
-      <div id="error" hidden></div>
-      <section id="graphView">
-        <div class="graph-toolbar">
-          <small id="graphSummary"></small>
-          <div class="row">
-            <button id="graphScaffold">⚡ Scaffold project</button>
-            <button id="graphAdd" class="accent">＋ Add instance</button>
-          </div>
-        </div>
-        <div class="graph-stage" id="graphStage">
-          <svg id="graphEdges" aria-hidden="true"></svg>
-          <div class="graph-col" id="graphInstances"></div>
-          <div class="graph-col" id="graphDetails"></div>
-        </div>
-      </section>
-      <section id="moduleView" hidden>
-        <div class="graph-toolbar">
-          <small id="moduleSummary"></small>
-          <div class="row">
-            <button id="moduleRefresh">↻ Refresh</button>
-            <button id="moduleNewExt" class="accent">
-              ＋ New extension in Pi CLI
+
+          <div class="agent-popover" id="agentPopover" hidden>
+            <div class="pop-head">SWITCH AGENT INSTANCE</div>
+            <nav id="instances" class="pop-list"></nav>
+            <div class="pop-divider"></div>
+            <button type="button" id="scaffoldBtn" class="pop-action">
+              <span>⚡ New Agent (Scaffold)</span><span>＋</span>
+            </button>
+            <button type="button" id="add" class="pop-action secondary">
+              <span>Connect Existing Instance…</span><span>→</span>
             </button>
           </div>
         </div>
-        <div class="module-stage" id="moduleStage">
-          <svg id="moduleEdges" aria-hidden="true"></svg>
-          <div class="graph-col" id="modInfra"></div>
-          <div class="graph-col mod-hub-col" id="modHub"></div>
-          <div class="graph-col" id="modExts"></div>
+
+        <span id="restartBadge" class="pill warn" hidden>Restart to apply</span>
+        <span id="codeBadge" class="pill warn" hidden>Code changed</span>
+      </div>
+
+      <div class="hud-group hud-center">
+        <div class="segmented" id="modeSwitch">
+          <button id="modeGraph" class="active">Fleet</button>
+          <button id="modeModules">Modules</button>
+          <button id="modeConv">Chat</button>
         </div>
-        <div id="moduleInspector" class="module-inspector"></div>
-      </section>
-      <section id="convView" hidden>
-        <div id="log"></div>
-        <section id="composer">
-          <textarea
-            id="input"
-            placeholder="Message this conversation…"
-          ></textarea>
-          <div class="row">
-            <button id="abort">Abort</button
-            ><button id="continue">Continue</button><i></i
-            ><button id="steer">Steer</button
-            ><button class="accent" id="send">Send ↵</button>
+
+        <button
+          type="button"
+          class="cmd-trigger"
+          id="cmdTrigger"
+          title="Open Command Drawer (Ctrl+K / ⌘K)"
+        >
+          <span>Commands…</span>
+          <kbd>⌘K</kbd>
+        </button>
+      </div>
+
+      <div class="hud-group hud-right">
+        <button id="restartBtn" class="warn-btn" hidden>Restart</button>
+        <button id="power" hidden></button>
+        <button
+          id="piCliBtn"
+          class="adv-only"
+          title="Open Pi CLI in project directory"
+          hidden
+        >
+          Pi CLI
+        </button>
+        <button id="remove" class="adv-only danger-btn" hidden>Remove</button>
+
+        <div class="segmented tier" id="tierSwitch" title="Toggle Simple / Advanced Mode">
+          <button type="button" id="btnSimple" class="active">Simple</button>
+          <button type="button" id="btnAdv">Advanced</button>
+        </div>
+
+        <button
+          type="button"
+          id="inspectorToggle"
+          class="icon-pill"
+          title="Show or hide Inspector"
+        >
+          Inspector ▸
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <div class="center-col">
+        <div id="error" hidden></div>
+
+        <main class="stage-shell">
+          <section id="graphView">
+            <div class="graph-toolbar">
+              <small id="graphSummary"></small>
+              <div class="row">
+                <button id="graphScaffold">⚡ Scaffold project</button>
+                <button id="graphAdd" class="accent">＋ Add instance</button>
+              </div>
+            </div>
+            <div class="graph-stage pcb-canvas" id="graphStage">
+              <svg id="graphEdges" aria-hidden="true"></svg>
+              <div class="graph-col" id="graphInstances"></div>
+              <div class="graph-col" id="graphDetails"></div>
+            </div>
+          </section>
+
+          <section id="moduleView" hidden>
+            <div class="graph-toolbar">
+              <small id="moduleSummary"></small>
+              <div class="row">
+                <button id="moduleRefresh">↻ Refresh</button>
+                <button id="moduleNewExt" class="accent">
+                  ＋ New extension in Pi CLI
+                </button>
+              </div>
+            </div>
+            <div class="module-stage pcb-canvas" id="moduleStage">
+              <svg id="moduleEdges" aria-hidden="true"></svg>
+              <div class="graph-col" id="modInfra"></div>
+              <div class="graph-col mod-hub-col" id="modHub"></div>
+              <div class="graph-col" id="modExts"></div>
+            </div>
+            <div id="moduleInspector" class="module-inspector"></div>
+          </section>
+
+          <section id="convView" hidden>
+            <div class="chat-shell">
+              <aside class="thread-rail">
+                <div class="thread-rail-head">
+                  <span>CONVERSATIONS</span>
+                  <button id="new" title="Create conversation">＋</button>
+                </div>
+                <nav id="threads"></nav>
+              </aside>
+              <div class="chat-main">
+                <div id="log"></div>
+                <section id="composer">
+                  <textarea
+                    id="input"
+                    placeholder="Message this conversation… (Enter to send, ⌘K for commands)"
+                  ></textarea>
+                  <div class="row">
+                    <button id="abort" class="adv-only danger-btn">Abort</button>
+                    <button id="continue" class="adv-only">Continue</button>
+                    <i></i>
+                    <button id="steer" class="adv-only">Steer</button>
+                    <button class="accent" id="send">Send ↵</button>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <section id="bottomDock" class="bottom-dock" hidden>
+          <div class="dock-bar">
+            <div class="row" id="dockTabs">
+              <button type="button" class="dock-tab active" data-dock="Tasks">
+                Tasks
+              </button>
+              <button type="button" class="dock-tab" data-dock="Inspect">
+                Raw Inspect
+              </button>
+              <button type="button" class="dock-tab" data-dock="Guide">
+                SDK Guide
+              </button>
+            </div>
+            <button type="button" id="closeDock" class="dock-close">
+              ✕ Hide
+            </button>
+          </div>
+          <div class="dock-body">
+            <div id="Tasks">
+              <div id="tasks" class="row wrap-row"></div>
+              <pre id="graph"></pre>
+            </div>
+            <div id="Inspect" hidden>
+              <div class="row inspect-bar">
+                <select id="source">
+                  <option>Live view</option>
+                  <option>Usage</option>
+                  <option>Inbox</option>
+                  <option>Snapshot</option>
+                  <option>History</option>
+                </select>
+                <button id="inspect">Snapshot</button>
+                <div id="pages" class="row" hidden>
+                  <button id="latest">Newest</button>
+                  <button id="older">Older →</button>
+                </div>
+              </div>
+              <pre id="raw"></pre>
+            </div>
+            <div id="Guide" hidden>
+              <div class="section-banner live-banner">
+                Pi.Durable capabilities &amp; recipes · launch any recipe in Pi
+                CLI
+              </div>
+              <div id="sdkCatalog" class="catalog"></div>
+            </div>
           </div>
         </section>
-      </section>
-    </main>
-    <aside id="right">
-      <header>INSPECTOR &amp; GUIDE</header>
-      <div class="row" id="tabs">
-        <button data-tab="Live">Live</button>
-        <button data-tab="Instance">Instance</button>
-        <button data-tab="Guide">Guide</button>
-        <button data-tab="Tasks">Tasks</button>
-        <button data-tab="Inspect">Inspect</button>
       </div>
-      <div id="Live">
-        <div class="section-banner live-banner">
-          Live runtime · introspection &amp; per-conversation controls
+
+      <aside id="right">
+        <div class="inspector-head">
+          <span class="kicker">INSPECTOR</span>
+          <div class="row" id="tabs">
+            <button data-tab="Live" class="active">Runtime</button>
+            <button data-tab="Instance">Instance</button>
+          </div>
         </div>
-        <header>REGISTERED EXTENSIONS &amp; TOOLS</header>
-        <div id="registryList" class="chip-list"></div>
-        <div id="registryTools" class="tool-list"></div>
-        <hr />
-        <header>HOST PROVIDER AUTH</header>
-        <div id="hostAuthList" class="tool-list"></div>
-        <hr />
-        <header>CONVERSATION AGENT</header>
-        <label>Model<select id="model"></select></label>
-        <div class="row two-col">
-          <label
-            >Thinking level<select id="thinking">
-              <option value="">Default</option>
-              <option value="off">Off</option>
-              <option value="minimal">Minimal</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">XHigh</option>
-              <option value="max">Max</option>
-            </select></label
-          >
-          <label
-            >Max tool rounds<input type="number" min="1" id="limit"
-          /></label>
+
+        <div id="Live">
+          <details class="acc" open>
+            <summary>CONVERSATION AGENT</summary>
+            <div class="acc-body">
+              <label>Model<select id="model"></select></label>
+              <div class="row two-col">
+                <label
+                  >Thinking level<select id="thinking">
+                    <option value="">Default</option>
+                    <option value="off">Off</option>
+                    <option value="minimal">Minimal</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">XHigh</option>
+                    <option value="max">Max</option>
+                  </select></label
+                >
+                <label class="adv-only"
+                  >Max tool rounds<input type="number" min="1" id="limit"
+                /></label>
+              </div>
+              <label class="inline-check"
+                ><input type="checkbox" id="tools" /> Enable registered tools in
+                this conversation</label
+              >
+              <label
+                >Per-conversation instructions<textarea
+                  id="agentInstructions"
+                  placeholder="Optional instructions appended after extension sections…"
+                ></textarea
+              ></label>
+              <label class="adv-only"
+                >Working directory (cwd)<input
+                  id="agentCwd"
+                  placeholder="Optional path passed to env"
+              /></label>
+              <button class="wide accent" id="apply">
+                Apply to conversation
+              </button>
+            </div>
+          </details>
+
+          <details class="acc">
+            <summary>EXTENSIONS &amp; TOOLS</summary>
+            <div class="acc-body">
+              <div id="registryList" class="chip-list"></div>
+              <div id="registryTools" class="tool-list"></div>
+            </div>
+          </details>
+
+          <details class="acc">
+            <summary>HOST PROVIDER AUTH</summary>
+            <div class="acc-body">
+              <div id="hostAuthList" class="tool-list"></div>
+            </div>
+          </details>
+
+          <details class="acc">
+            <summary>CONTEXT &amp; COMPACTION</summary>
+            <div class="acc-body">
+              <label>Summary guidance or handoff note<input id="note" /></label>
+              <div class="row">
+                <button id="compact">Compact</button>
+                <button id="reset" class="danger-btn">Reset context</button>
+              </div>
+            </div>
+          </details>
         </div>
-        <label class="inline-check"
-          ><input type="checkbox" id="tools" /> Enable registered tools in this
-          conversation</label
-        >
-        <label
-          >Per-conversation instructions<textarea
-            id="agentInstructions"
-            placeholder="Optional instructions appended after extension sections…"
-          ></textarea
-        ></label>
-        <label
-          >Working directory (cwd)<input
-            id="agentCwd"
-            placeholder="Optional path passed to env"
-        /></label>
-        <button class="wide" id="apply">Apply to conversation</button>
-        <hr />
-        <header>CONTEXT</header>
-        <label>Summary guidance or handoff note<input id="note" /></label>
-        <div class="row">
-          <button id="compact">Compact</button
-          ><button id="reset">Reset context</button>
+
+        <div id="Instance" hidden>
+          <div id="pendingNotice" class="pending-box" hidden>
+            <span id="pendingText"
+              >Changes detected. Restart or reconnect to apply.</span
+            >
+            <button id="restartNow" class="warn-btn">
+              Restart / Reconnect
+            </button>
+          </div>
+
+          <button class="wide accent" id="editInPiCli">
+            Open project in Pi CLI terminal
+          </button>
+
+          <details class="acc" open>
+            <summary>PROJECT OVERVIEW</summary>
+            <div class="acc-body">
+              <div id="projectMeta" class="meta-card"></div>
+            </div>
+          </details>
+
+          <details class="acc" open>
+            <summary>CONNECTION PROFILE</summary>
+            <div class="acc-body">
+              <div class="mod-prop-head adv-only">
+                <small>Auto-detect local config</small>
+                <button type="button" id="redetectProfileBtn">Re-detect</button>
+              </div>
+              <label>Display name<input id="editName" /></label>
+              <label
+                >Connection mode<select id="editMode">
+                  <option value="stdio">Managed project (stdio)</option>
+                  <option value="daemon">Attach to daemon (socket / TCP)</option>
+                  <option value="observe">
+                    Observe SQLite (zero-code read-only)
+                  </option>
+                </select></label
+              >
+              <label
+                >SSH destination · optional<input
+                  id="editHost"
+                  placeholder="Leave blank for local"
+              /></label>
+              <label id="editDirWrap"
+                >Project directory
+                <div class="path-row">
+                  <input id="editProjectDir" placeholder="/path/to/my-agent" />
+                  <button type="button" id="pickEditDir">Browse</button>
+                </div></label
+              >
+              <label id="editCmdWrap"
+                >Launch command (stdio bridge)<input
+                  id="editCommand"
+                  placeholder="node index.js --stdio"
+              /></label>
+              <label id="editEndpointWrap"
+                >Daemon socket path or host:port
+                <div class="path-row">
+                  <input
+                    id="editEndpoint"
+                    placeholder="/path/to/playground.sock or 127.0.0.1:4123"
+                  />
+                  <button type="button" id="pickEditEndpoint">Browse</button>
+                </div></label
+              >
+              <label id="editDbWrap"
+                >SQLite database path
+                <div class="path-row">
+                  <input id="editDbPath" placeholder="/path/to/state.sqlite" />
+                  <button type="button" id="pickEditDb">Browse</button>
+                </div></label
+              >
+              <small id="editFeedback" hidden></small>
+              <button class="wide" id="saveProfile">
+                Save connection settings
+              </button>
+            </div>
+          </details>
         </div>
-      </div>
-      <div id="Instance" hidden>
-        <div class="section-banner restart-banner">
-          External Pi.Durable project · edit code in Pi CLI, restart to apply
-          changes
-        </div>
-        <div id="pendingNotice" class="pending-box" hidden>
-          <span id="pendingText"
-            >Changes detected. Restart or reconnect to apply.</span
-          >
-          <button id="restartNow" class="warn-btn">Restart / Reconnect</button>
-        </div>
-        <button class="wide accent" id="editInPiCli">
-          Open project in Pi CLI terminal
+      </aside>
+    </div>
+
+    <footer class="statusbar">
+      <div class="status-pills">
+        <button type="button" class="status-pill" id="dockTasksPill">
+          ● 0 Tasks
         </button>
-        <div id="projectMeta" class="meta-card"></div>
-        <hr />
-        <div class="mod-prop-head">
-          <header>CONNECTION PROFILE</header>
-          <button type="button" id="redetectProfileBtn">Re-detect</button>
-        </div>
-        <label>Display name<input id="editName" /></label>
-        <label
-          >Connection mode<select id="editMode">
-            <option value="stdio">Managed project (stdio)</option>
-            <option value="daemon">Attach to daemon (socket / TCP)</option>
-            <option value="observe">Observe SQLite (zero-code read-only)</option>
-          </select></label
-        >
-        <label
-          >SSH destination · optional<input
-            id="editHost"
-            placeholder="Leave blank for local"
-        /></label>
-        <label id="editDirWrap"
-          >Project directory
-          <div class="path-row">
-            <input id="editProjectDir" placeholder="/path/to/my-agent" />
-            <button type="button" id="pickEditDir">Browse</button>
-          </div></label
-        >
-        <label id="editCmdWrap"
-          >Launch command (stdio bridge)<input
-            id="editCommand"
-            placeholder="node index.js --stdio"
-        /></label>
-        <label id="editEndpointWrap"
-          >Daemon socket path or host:port
-          <div class="path-row">
-            <input
-              id="editEndpoint"
-              placeholder="/path/to/playground.sock or 127.0.0.1:4123"
-            />
-            <button type="button" id="pickEditEndpoint">Browse</button>
-          </div></label
-        >
-        <label id="editDbWrap"
-          >SQLite database path
-          <div class="path-row">
-            <input id="editDbPath" placeholder="/path/to/state.sqlite" />
-            <button type="button" id="pickEditDb">Browse</button>
-          </div></label
-        >
-        <small id="editFeedback" hidden></small>
-        <button class="wide" id="saveProfile">Save connection settings</button>
+        <button type="button" class="status-pill" id="dockInspectPill">
+          { } Inspect
+        </button>
+        <button type="button" class="status-pill" id="dockGuidePill">
+          ? SDK Guide
+        </button>
+        <button type="button" class="status-pill" id="providersBtn">
+          ⚙ Global Providers
+        </button>
+        <button type="button" class="status-pill" id="statusCmdBtn">
+          ⌘K Command Drawer
+        </button>
       </div>
-      <div id="Guide" hidden>
-        <div class="section-banner live-banner">
-          Pi.Durable capabilities &amp; recipes · launch any recipe in Pi CLI
-        </div>
-        <div id="sdkCatalog" class="catalog"></div>
+      <span class="status-version">PI DURABLE STUDIO · 1.12.0</span>
+    </footer>
+
+    <!-- HOLOGRAPHIC COMMAND DRAWER / PALETTE -->
+    <dialog id="cmdPalette" class="cmd-dialog" aria-label="Command Drawer">
+      <div class="palette">
+        <input
+          id="cmdInput"
+          placeholder="Type a command… (Switch agent, New agent, Fleet, Modules, Tasks, Advanced, Pi CLI)"
+        />
+        <div id="cmdList" class="palette-list"></div>
       </div>
-      <div id="Tasks" hidden>
-        <div id="tasks"></div>
-        <pre id="graph"></pre>
-      </div>
-      <div id="Inspect" hidden>
-        <div class="row">
-          <select id="source">
-            <option>Live view</option>
-            <option>Usage</option>
-            <option>Inbox</option>
-            <option>Snapshot</option>
-            <option>History</option></select
-          ><button id="inspect">Snapshot</button>
-        </div>
-        <div id="pages" hidden>
-          <button id="latest">Newest</button>
-          <button id="older">Older →</button>
-        </div>
-        <pre id="raw"></pre>
-      </div>
-    </aside>
+    </dialog>
 
     <dialog id="addDialog">
       <form id="addForm">
