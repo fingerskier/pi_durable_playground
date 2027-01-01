@@ -53,6 +53,7 @@ function saveAgents(list) {
 const app = {
   agents: loadAgents(),
   activeId: localStorage.getItem(ACTIVE_KEY) || null,
+  editingAgentId: null,
   tab: "chat",
   preferredConvId: null,
   sending: false,
@@ -461,9 +462,13 @@ function render() {
           connectActive();
           setTab("chat");
         };
+        const editBtn = el("button", "Edit", "btn secondary small");
+        editBtn.type = "button";
+        editBtn.onclick = () => startEditAgent(a);
         const delBtn = el("button", "Remove", "btn ghost small");
         delBtn.type = "button";
         delBtn.onclick = () => {
+          if (app.editingAgentId === a.id) resetAgentForm();
           app.agents = app.agents.filter((x) => x.id !== a.id);
           saveAgents(app.agents);
           if (app.activeId === a.id) {
@@ -475,7 +480,7 @@ function render() {
             render();
           }
         };
-        actions.append(useBtn, delBtn);
+        actions.append(useBtn, editBtn, delBtn);
         card.append(actions);
         return card;
       }),
@@ -587,7 +592,33 @@ $("resetBtn").onclick = () => {
   sendCommand("reset").catch(() => {});
 };
 
-// Add agent form
+function resetAgentForm() {
+  app.editingAgentId = null;
+  $("agentFormTitle").textContent = "Add Agent Endpoint";
+  $("saveAgentBtn").textContent = "Save & Connect";
+  $("cancelEditBtn").hidden = true;
+  $("newAgentName").value = "";
+  $("newAgentUrl").value = "";
+  $("newAgentToken").value = "";
+  $("addAgentFeedback").textContent = "";
+}
+
+function startEditAgent(agent) {
+  app.editingAgentId = agent.id;
+  $("agentFormTitle").textContent = `Edit Agent · ${agent.name}`;
+  $("saveAgentBtn").textContent = "Save Changes";
+  $("cancelEditBtn").hidden = false;
+  $("newAgentName").value = agent.name || "";
+  $("newAgentUrl").value = agent.url || "";
+  $("newAgentToken").value = agent.token || "";
+  $("addAgentFeedback").textContent = "";
+  $("addAgentForm")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  $("newAgentUrl")?.focus();
+}
+
+$("cancelEditBtn").onclick = () => resetAgentForm();
+
+// Add / edit agent form
 $("testAgentBtn").onclick = async () => {
   const fb = $("addAgentFeedback");
   try {
@@ -614,15 +645,33 @@ $("addAgentForm").onsubmit = async (e) => {
     const name = $("newAgentName").value.trim();
     const url = normalizeBaseUrl($("newAgentUrl").value);
     const token = $("newAgentToken").value.trim();
+    if (!name) throw new Error("Enter a label for this agent.");
+    if (app.editingAgentId) {
+      const targetId = app.editingAgentId;
+      const existing = app.agents.find((a) => a.id === targetId);
+      if (!existing) {
+        resetAgentForm();
+        throw new Error("Agent no longer exists.");
+      }
+      existing.name = name;
+      existing.url = url;
+      existing.token = token;
+      saveAgents(app.agents);
+      resetAgentForm();
+      showToast(`Updated "${name}"`, true);
+      if (app.activeId === targetId) {
+        connectActive();
+      } else {
+        render();
+      }
+      return;
+    }
     const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
     app.agents.push({ id, name, url, token });
     saveAgents(app.agents);
     app.activeId = id;
     localStorage.setItem(ACTIVE_KEY, id);
-    $("newAgentName").value = "";
-    $("newAgentUrl").value = "";
-    $("newAgentToken").value = "";
-    fb.textContent = "";
+    resetAgentForm();
     connectActive();
     setTab("chat");
   } catch (err) {

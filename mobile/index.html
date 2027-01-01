@@ -106,7 +106,7 @@
             <div id="agentsList" class="card-list"></div>
 
             <form id="addAgentForm" class="card form-card">
-              <h3>Add Agent Endpoint</h3>
+              <h3 id="agentFormTitle">Add Agent Endpoint</h3>
               <label>
                 <span>Label</span>
                 <input
@@ -135,10 +135,15 @@
                 />
               </label>
               <div class="form-row">
+                <button id="cancelEditBtn" class="btn ghost" type="button" hidden>
+                  Cancel
+                </button>
                 <button id="testAgentBtn" class="btn secondary" type="button">
                   Test
                 </button>
-                <button class="btn primary" type="submit">Save & Connect</button>
+                <button id="saveAgentBtn" class="btn primary" type="submit">
+                  Save &amp; Connect
+                </button>
               </div>
               <small id="addAgentFeedback" class="feedback"></small>
             </form>
