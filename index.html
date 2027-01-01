@@ -47,6 +47,7 @@
           </div>
         </div>
 
+        <div id="hudTransports" class="hud-transports"></div>
         <span id="restartBadge" class="pill warn" hidden>Restart to apply</span>
         <span id="codeBadge" class="pill warn" hidden>Code changed</span>
       </div>
@@ -70,6 +71,15 @@
       </div>
 
       <div class="hud-group hud-right">
+        <button
+          type="button"
+          id="syncBtn"
+          class="icon-pill"
+          title="Refresh connection state & Tailscale routes"
+          hidden
+        >
+          ↻ Sync
+        </button>
         <button id="restartBtn" class="warn-btn" hidden>Restart</button>
         <button id="power" hidden></button>
         <button

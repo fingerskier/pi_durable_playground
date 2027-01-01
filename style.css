@@ -411,6 +411,20 @@ kbd {
 .icon-pill {
   font: 600 11.5px var(--mono);
   padding: 5px 10px;
+  white-space: nowrap;
+}
+.hud-transports {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.hud-transports .pill {
+  white-space: nowrap;
+}
+#refreshTailscaleBtn {
+  white-space: nowrap;
+  flex: none;
 }
 
 /* WORKSPACE SHELL */

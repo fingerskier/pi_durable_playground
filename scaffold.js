@@ -711,17 +711,41 @@ const bridgeOptions = {
   },
 };
 
-if (process.argv.includes("--stdio") || config.transport?.mode === "stdio") {
-  await serveStdio(harness, bridgeOptions);
+const transport = config.transport || {};
+const httpFlagIdx = process.argv.indexOf("--http");
+const rawHttpPort =
+  (httpFlagIdx >= 0 ? process.argv[httpFlagIdx + 1] : null) ??
+  process.env.PI_HTTP_PORT ??
+  transport.httpPort ??
+  null;
+const httpPort = rawHttpPort !== null ? Number(rawHttpPort) : null;
+
+async function startOptionalHttp() {
+  if (!(Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535)) {
+    return null;
+  }
+  const httpHost = process.env.PI_HTTP_HOST || transport.httpHost || "127.0.0.1";
+  const corsOrigin = process.env.PI_HTTP_CORS_ORIGIN
+    ? process.env.PI_HTTP_CORS_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean)
+    : (origin) => (isTailnetOrigin(origin) ? origin : null);
+  return serveHttp(harness, {
+    host: httpHost,
+    port: httpPort,
+    token: process.env.PI_HTTP_TOKEN || null,
+    corsOrigin,
+    ...bridgeOptions,
+  });
+}
+
+if (process.argv.includes("--stdio") || transport.mode === "stdio") {
+  let httpSrv = null;
+  try {
+    httpSrv = await startOptionalHttp();
+    await serveStdio(harness, bridgeOptions);
+  } finally {
+    await httpSrv?.close().catch(() => {});
+  }
 } else {
-  const transport = config.transport || {};
-  const httpFlagIdx = process.argv.indexOf("--http");
-  const rawHttpPort =
-    (httpFlagIdx >= 0 ? process.argv[httpFlagIdx + 1] : null) ??
-    process.env.PI_HTTP_PORT ??
-    transport.httpPort ??
-    null;
-  const httpPort = rawHttpPort !== null ? Number(rawHttpPort) : null;
   const servers = [];
 
   if (!process.argv.includes("--http-only")) {
@@ -743,19 +767,10 @@ if (process.argv.includes("--stdio") || config.transport?.mode === "stdio") {
     );
   }
 
-  if (Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535) {
-    const httpHost = process.env.PI_HTTP_HOST || transport.httpHost || "127.0.0.1";
-    const corsOrigin = process.env.PI_HTTP_CORS_ORIGIN
-      ? process.env.PI_HTTP_CORS_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean)
-      : (origin) => (isTailnetOrigin(origin) ? origin : null);
-    const httpSrv = await serveHttp(harness, {
-      host: httpHost,
-      port: httpPort,
-      token: process.env.PI_HTTP_TOKEN || null,
-      corsOrigin,
-      ...bridgeOptions,
-    });
+  const httpSrv = await startOptionalHttp();
+  if (httpSrv) {
     servers.push(httpSrv);
+    const httpHost = process.env.PI_HTTP_HOST || transport.httpHost || "127.0.0.1";
     console.log("Pi.Durable HTTP/SSE bridge listening on http://" + httpHost + ":" + httpPort);
   }
 

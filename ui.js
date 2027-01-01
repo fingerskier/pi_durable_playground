@@ -656,12 +656,21 @@ function renderGraph() {
       meta.append(
         el(
           "span",
-          `HTTP :${cardEp.httpPort}`,
-          "pill" + (cardEp.tailscaleUrl ? " live" : ""),
+          cardEp.liveHttp
+            ? `● HTTP :${cardEp.httpPort}`
+            : `○ HTTP :${cardEp.httpPort} (off)`,
+          "pill" +
+            (cardEp.liveHttp ? " live" : online ? " warn" : ""),
         ),
       );
     } else if (cardEp.socket || cardEp.tcp) {
-      meta.append(el("span", cardEp.tcp ? "TCP" : "SOCK", "pill"));
+      meta.append(
+        el(
+          "span",
+          (cardEp.liveSocket ? "● " : "○ ") + (cardEp.tcp ? "TCP" : "SOCK"),
+          "pill" + (cardEp.liveSocket ? " live" : ""),
+        ),
+      );
     }
     if (st.pendingRestart) {
       meta.append(el("span", "Restart to apply", "pill warn"));
@@ -916,6 +925,7 @@ function saveConfigPatch(patchFn, feedbackMsg) {
       selectedModKey = "";
       renderModuleGraph();
       renderEndpoints();
+      renderHudTransports();
       if (feedbackMsg) {
         const note = $("modSaveNote");
         if (note) {
@@ -1784,15 +1794,24 @@ function resolveInstanceEndpoints(profile, st, meta, ts) {
     }
   }
 
-  const canServeHttp = active.mode !== "stdio" && cfgTrans?.mode !== "stdio";
   const liveHttpPort = parseValidPort(liveEp.httpPort);
-  const cfgHttpPort = canServeHttp ? parseValidPort(cfgTrans?.httpPort) : null;
+  const cfgHttpPort = parseValidPort(cfgTrans?.httpPort);
   const httpPort = liveHttpPort || cfgHttpPort;
-  const liveHttp = typeof liveEp.http === "string" && liveHttpPort ? liveEp.http : "";
+  const liveHttp =
+    typeof liveEp.http === "string" && liveHttpPort ? liveEp.http : "";
   const httpHostRaw = (cfgTrans?.httpHost || "127.0.0.1").trim() || "127.0.0.1";
   const http =
     liveHttp ||
     (httpPort ? `http://${formatHostForUrl(httpHostRaw)}:${httpPort}` : "");
+
+  const primaryKind =
+    active.mode === "observe"
+      ? "OBSERVE"
+      : active.mode === "daemon"
+        ? tcp
+          ? "TCP"
+          : "SOCKET"
+        : "STDIO";
 
   const isLocal = !active.host;
   const routes = ts?.running && Array.isArray(ts.routes) ? ts.routes : [];
@@ -1809,6 +1828,8 @@ function resolveInstanceEndpoints(profile, st, meta, ts) {
       : "";
 
   return {
+    primaryKind,
+    primaryOnline: isOnline,
     socket,
     tcp,
     liveSocket,
@@ -1821,6 +1842,41 @@ function resolveInstanceEndpoints(profile, st, meta, ts) {
     mobileDeepLink,
     isLocal,
   };
+}
+
+function renderHudTransports() {
+  const box = $("hudTransports");
+  if (!box) return;
+  const profile = profiles[index];
+  if (!profile) {
+    box.replaceChildren();
+    return;
+  }
+  const ep = resolveInstanceEndpoints(
+    profile,
+    state(),
+    projectMeta,
+    tailscaleState,
+  );
+  const pills = [
+    el(
+      "span",
+      `${ep.primaryOnline ? "●" : "○"} ${ep.primaryKind}`,
+      "pill" + (ep.primaryOnline ? " live" : ""),
+    ),
+  ];
+  if (ep.httpPort) {
+    pills.push(
+      el(
+        "span",
+        ep.liveHttp
+          ? `● HTTP :${ep.httpPort}`
+          : `○ HTTP :${ep.httpPort} (off)`,
+        "pill" + (ep.liveHttp ? " live" : ep.primaryOnline ? " warn" : ""),
+      ),
+    );
+  }
+  box.replaceChildren(...pills);
 }
 
 function renderEndpoints() {
@@ -1880,10 +1936,29 @@ function renderEndpoints() {
   if (ep.http) {
     addRow(
       "HTTP / SSE Bridge",
-      ep.liveHttp ? "LIVE" : "CONFIG",
-      ep.liveHttp ? "live" : "",
+      ep.liveHttp ? "LIVE" : ep.primaryOnline ? "NOT LISTENING" : "CONFIG · OFF",
+      ep.liveHttp ? "live" : ep.primaryOnline ? "warn" : "",
       ep.http,
     );
+  } else if (ep.isLocal && projectMeta?.hasAgentConfig) {
+    const row = el("div", "", "endpoint-row");
+    const head = el("div", "", "endpoint-head");
+    head.append(
+      el("strong", "Mobile HTTP / SSE"),
+      el("span", "OFF", "pill"),
+    );
+    const valRow = el("div", "", "endpoint-val");
+    valRow.append(el("small", "No httpPort configured in agent.config.json."));
+    const cfgBtn = el("button", "Configure →", "copy-btn");
+    cfgBtn.type = "button";
+    cfgBtn.onclick = () => {
+      selectedModNode = "transport";
+      selectedModKey = "";
+      setViewMode("modules");
+    };
+    valRow.append(cfgBtn);
+    row.append(head, valRow);
+    rows.push(row);
   }
   if (ep.isLocal && ep.httpPort && !ep.tailscaleUrl) {
     addRow(
@@ -1990,6 +2065,7 @@ async function refreshProjectMeta(profile) {
       projectMeta = info;
       renderProjectMeta();
       renderEndpoints();
+      renderHudTransports();
       if (viewMode === "graph") renderGraph();
       if (viewMode === "modules") renderModuleGraph();
     }
@@ -2008,6 +2084,7 @@ function render() {
     $("restartBadge").hidden = true;
     $("codeBadge").hidden = true;
     $("restartBtn").hidden = true;
+    $("syncBtn").hidden = true;
     $("remove").hidden = true;
     $("power").hidden = true;
     $("piCliBtn").hidden = true;
@@ -2016,6 +2093,7 @@ function render() {
       $(id).inert = true;
     renderProjectMeta();
     renderEndpoints();
+    renderHudTransports();
     if (viewMode === "graph") renderGraph();
     if (viewMode === "modules") renderModuleGraph();
     return;
@@ -2066,6 +2144,7 @@ function render() {
   $("power").hidden = false;
   $("power").textContent = actionVerb(active.mode, online);
   $("power").disabled = busyPower;
+  $("syncBtn").hidden = !online || busyPower;
   $("remove").hidden = online || busyPower;
   $("piCliBtn").hidden = !(profile.projectDir || profile.dbPath);
 
@@ -2089,6 +2168,7 @@ function render() {
   }
   renderProjectMeta();
   renderEndpoints();
+  renderHudTransports();
   refreshProjectMeta(profile);
 
   const convKey = [index, s.id, online].join(":");
@@ -2312,6 +2392,17 @@ $("moduleNewExt").onclick = () => {
   });
 };
 $("power").onclick = () => run(state().status === "Online" ? "close" : "start");
+$("syncBtn").onclick = async () => {
+  if (index >= 0 && state().status === "Online") {
+    run("sync");
+  }
+  try {
+    tailscaleState = await pi.send(0, "tailscale-state");
+    renderEndpoints();
+    renderHudTransports();
+    if (viewMode === "graph") renderGraph();
+  } catch {}
+};
 $("restartBtn").onclick = () => run("restart");
 $("restartNow").onclick = () => run("restart");
 $("piCliBtn").onclick = () => run("open-terminal", {});
@@ -2836,11 +2927,18 @@ function buildCommands() {
       });
     }
     if (online && !busyPower) {
-      cmds.push({
-        label: `${active.mode === "daemon" ? "Reconnect" : "Restart"} ${active.name}`,
-        tag: "POWER",
-        run: () => run("restart"),
-      });
+      cmds.push(
+        {
+          label: `Refresh Connection & Tailscale (${active.name})`,
+          tag: "SYNC",
+          run: () => $("syncBtn").click(),
+        },
+        {
+          label: `${active.mode === "daemon" ? "Reconnect" : "Restart"} ${active.name}`,
+          tag: "POWER",
+          run: () => run("restart"),
+        },
+      );
     }
     if (online && !readOnly) {
       cmds.push({
@@ -3004,6 +3102,7 @@ $("refreshTailscaleBtn").onclick = async () => {
   try {
     tailscaleState = await pi.send(0, "tailscale-state");
     renderEndpoints();
+    renderHudTransports();
     if (viewMode === "graph") renderGraph();
   } catch {}
 };
