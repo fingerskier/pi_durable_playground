@@ -6,6 +6,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "mobile": "node mobile/serve.js",
+    "tailscale:serve": "node tailscale-serve.js",
     "test": "node --test"
   },
   "dependencies": {

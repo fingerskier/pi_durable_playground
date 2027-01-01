@@ -578,7 +578,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { FileCredentialStore } from "./auth-store.js";
-import { serveSocket, serveStdio } from "./bridge.js";
+import { serveHttp, serveSocket, serveStdio } from "./bridge.js";
 
 const rootDir = import.meta.dirname;
 const configPath = join(rootDir, "agent.config.json");
@@ -696,23 +696,48 @@ if (process.argv.includes("--stdio") || config.transport?.mode === "stdio") {
   await serveStdio(harness, bridgeOptions);
 } else {
   const transport = config.transport || {};
-  const listenOpts =
-    transport.mode === "tcp"
-      ? { host: transport.host || "127.0.0.1", port: Number(transport.port) || 4123 }
-      : {
-          socketPath: resolve(
-            rootDir,
-            transport.socketPath || "./data/playground.sock",
-          ),
-        };
-  if (listenOpts.socketPath) mkdirSync(dirname(listenOpts.socketPath), { recursive: true });
-  const srv = await serveSocket(harness, { ...listenOpts, ...bridgeOptions });
-  console.log(
-    "Pi.Durable daemon listening on",
-    listenOpts.socketPath || listenOpts.host + ":" + listenOpts.port,
-  );
+  const httpFlagIdx = process.argv.indexOf("--http");
+  const rawHttpPort =
+    (httpFlagIdx >= 0 ? process.argv[httpFlagIdx + 1] : null) ??
+    process.env.PI_HTTP_PORT ??
+    transport.httpPort ??
+    null;
+  const httpPort = rawHttpPort !== null ? Number(rawHttpPort) : null;
+  const servers = [];
+
+  if (!process.argv.includes("--http-only")) {
+    const listenOpts =
+      transport.mode === "tcp"
+        ? { host: transport.host || "127.0.0.1", port: Number(transport.port) || 4123 }
+        : {
+            socketPath: resolve(
+              rootDir,
+              transport.socketPath || "./data/playground.sock",
+            ),
+          };
+    if (listenOpts.socketPath) mkdirSync(dirname(listenOpts.socketPath), { recursive: true });
+    const srv = await serveSocket(harness, { ...listenOpts, ...bridgeOptions });
+    servers.push(srv);
+    console.log(
+      "Pi.Durable daemon listening on",
+      listenOpts.socketPath || listenOpts.host + ":" + listenOpts.port,
+    );
+  }
+
+  if (Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535) {
+    const httpHost = process.env.PI_HTTP_HOST || transport.httpHost || "127.0.0.1";
+    const httpSrv = await serveHttp(harness, {
+      host: httpHost,
+      port: httpPort,
+      token: process.env.PI_HTTP_TOKEN || null,
+      ...bridgeOptions,
+    });
+    servers.push(httpSrv);
+    console.log("Pi.Durable HTTP/SSE bridge listening on http://" + httpHost + ":" + httpPort);
+  }
+
   const shutdown = async () => {
-    await srv.close();
+    for (const s of servers) await s.close();
     await harness.close(ctx);
     process.exit(0);
   };

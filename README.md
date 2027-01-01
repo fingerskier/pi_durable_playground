@@ -38,11 +38,33 @@ npm start
 
 Run your `Pi.Durable` project on a remote host (for example, a `systemd --user` daemon bound to `127.0.0.1:<port>` or `./data/playground.sock`). In Studio, set **SSH destination** to your Tailscale MagicDNS name or SSH alias (e.g. `user@my-pi`). Studio uses OpenSSH in batch mode with strict host key checking for daemon tunnels and `ssh -t` for interactive **Edit in Pi CLI** and **Sign in on host** terminals.
 
+## Mobile PWA & Direct Agent HTTP/SSE Bridge
+
+`mobile/` is a standalone, zero-build mobile PWA (**Pi.Durable Remote**) for running and prompting agents from a phone without running the Electron Studio.
+
+1. **Expose an agent directly over HTTP + SSE:** `bridge.js` exports `serveHttp(harness, { port, token?, staticDir? })` (loopback `127.0.0.1` by default). Scaffolded projects enable it via `--http <port>` (or `PI_HTTP_PORT` / `agent.config.json` `transport.httpPort`), plus optional `PI_HTTP_TOKEN`:
+
+   ```sh
+   PI_HTTP_TOKEN=your-token node index.js --http 7744
+   ```
+
+2. **Serve the Mobile PWA locally & expose via Tailscale Serve:**
+
+   ```sh
+   npm run mobile                          # http://127.0.0.1:7743
+   npm run tailscale:serve -- --port 7743  # https://<node>.ts.net:7743 (tailnet only)
+   npm run tailscale:serve -- --port 7744  # expose an agent daemon on https://<node>.ts.net:7744
+   ```
+
+   `tailscale-serve.js` inspects existing routes first, refuses to overwrite conflicting ports, and never resets unrelated Serve entries. Tear down a route with `npm run tailscale:serve -- --https-port 7743 --off`.
+
 ## Architecture & Tests
 
 - `main.js` — Electron main process managing instance profiles (`userData/instances.json`), provider catalog (`userData/providers.json`), stdio/socket/SSH transports, `fs.watch` code-change detection, and system terminal spawning.
 - `preload.cjs` — Sandboxed `contextBridge` IPC surface.
-- `bridge.js` — Reusable NDJSON bridge (`createController`, `serveStdio`, `serveSocket`) copied into scaffolded projects for multi-client attach/detach.
+- `bridge.js` — Reusable bridge (`createController`, `serveStdio`, `serveSocket`, `serveHttp`) copied into scaffolded projects for multi-client attach/detach over stdio, sockets, or HTTP + SSE.
+- `mobile/` — Standalone mobile PWA (`index.html`, `style.css`, `app.js`, `manifest.json`, `sw.js`, `serve.js`) connecting directly to agent HTTP/SSE endpoints.
+- `tailscale-serve.js` — Non-destructive Tailscale Serve HTTPS route configurator and conflict checker.
 - `observe.js` — Zero-code read-only SQLite observer worker.
 - `scaffold.js` — Standalone external project scaffolder (`agent.config.json` + auto-loaded `extensions/*.js` + `login.js` + `auth-store.js`) and static project inspector.
 - `auth-store.js` & `login-host.js` — Cross-process-locked `0600` `FileCredentialStore` and fallback CLI OAuth login helper.

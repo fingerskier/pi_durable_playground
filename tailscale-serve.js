@@ -1,0 +1,200 @@
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+
+function defaultExec(cmd, args) {
+  return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+export function validatePort(raw, label = "port") {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error(`Invalid ${label}: "${raw}" (expected integer 1..65535)`);
+  }
+  return n;
+}
+
+export function parseTailscaleIdentity(rawJson) {
+  const data = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+  if (!data || data.BackendState !== "Running") {
+    throw new Error(
+      `Tailscale is not running (BackendState=${data?.BackendState || "unknown"}). Run "tailscale up" first.`,
+    );
+  }
+  const dnsName = String(data.Self?.DNSName || "").replace(/\.$/, "");
+  if (!dnsName) {
+    throw new Error("Tailscale node has no MagicDNS name. Enable MagicDNS in your tailnet.");
+  }
+  return {
+    dnsName,
+    hostName: data.Self?.HostName || dnsName.split(".")[0],
+    tailscaleIps: data.TailscaleIPs || data.Self?.TailscaleIPs || [],
+  };
+}
+
+export function parseServeConfig(rawJson) {
+  if (!rawJson || !String(rawJson).trim()) return { TCP: {}, Web: {} };
+  const data = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+  return {
+    TCP: data?.TCP && typeof data.TCP === "object" ? data.TCP : {},
+    Web: data?.Web && typeof data.Web === "object" ? data.Web : {},
+  };
+}
+
+export function checkServeRoute(serveConfig, dnsName, httpsPort, targetUrl) {
+  const portKey = String(httpsPort);
+  const webKey = `${dnsName}:${httpsPort}`;
+  const webEntry = serveConfig.Web?.[webKey];
+  const tcpEntry = serveConfig.TCP?.[portKey];
+
+  if (!webEntry && !tcpEntry) {
+    return { status: "free", existing: null };
+  }
+
+  const rootProxy = webEntry?.Handlers?.["/"]?.Proxy || null;
+  const handlerKeys = Object.keys(webEntry?.Handlers || {});
+  if (
+    rootProxy === targetUrl &&
+    handlerKeys.length === 1 &&
+    tcpEntry?.HTTPS === true
+  ) {
+    return { status: "match", existing: rootProxy };
+  }
+
+  return {
+    status: "conflict",
+    existing: rootProxy || JSON.stringify(webEntry || tcpEntry),
+  };
+}
+
+export function buildServeArgs({ httpsPort, localPort, off = false }) {
+  const hp = validatePort(httpsPort, "httpsPort");
+  if (off) {
+    return ["serve", `--https=${hp}`, "off"];
+  }
+  const lp = validatePort(localPort, "localPort");
+  return ["serve", "--bg", `--https=${hp}`, `http://127.0.0.1:${lp}`];
+}
+
+export function configureTailscaleServe({
+  localPort = 7743,
+  httpsPort = localPort,
+  off = false,
+  dryRun = false,
+  exec = defaultExec,
+} = {}) {
+  const hp = validatePort(httpsPort, "httpsPort");
+  const lp = off ? null : validatePort(localPort, "localPort");
+  const identity = parseTailscaleIdentity(
+    exec("tailscale", ["status", "--self", "--json"]),
+  );
+  const before = parseServeConfig(
+    exec("tailscale", ["serve", "status", "--json"]),
+  );
+  const localUrl = lp ? `http://127.0.0.1:${lp}` : null;
+  const url =
+    hp === 443
+      ? `https://${identity.dnsName}`
+      : `https://${identity.dnsName}:${hp}`;
+  const args = buildServeArgs({ httpsPort: hp, localPort: lp, off });
+
+  if (off) {
+    const check = checkServeRoute(before, identity.dnsName, hp, "");
+    if (check.status === "free") {
+      return {
+        action: "noop",
+        url,
+        httpsPort: hp,
+        localPort: null,
+        command: ["tailscale", ...args].join(" "),
+      };
+    }
+    if (!dryRun) {
+      exec("tailscale", args);
+    }
+    return {
+      action: dryRun ? "dry-run" : "removed",
+      url,
+      httpsPort: hp,
+      localPort: null,
+      command: ["tailscale", ...args].join(" "),
+    };
+  }
+
+  const check = checkServeRoute(before, identity.dnsName, hp, localUrl);
+  if (check.status === "conflict") {
+    throw new Error(
+      `Tailscale Serve port ${hp} on ${identity.dnsName} is already in use (${check.existing}). Choose another port with --https-port <port>.`,
+    );
+  }
+  if (check.status === "match") {
+    return {
+      action: "unchanged",
+      url,
+      localUrl,
+      httpsPort: hp,
+      localPort: lp,
+      command: ["tailscale", ...args].join(" "),
+      teardown: `tailscale serve --https=${hp} off`,
+    };
+  }
+
+  if (!dryRun) {
+    exec("tailscale", args);
+    const after = parseServeConfig(
+      exec("tailscale", ["serve", "status", "--json"]),
+    );
+    const verify = checkServeRoute(after, identity.dnsName, hp, localUrl);
+    if (verify.status !== "match") {
+      throw new Error(
+        `Tailscale Serve route verification failed for ${url} -> ${localUrl}`,
+      );
+    }
+  }
+
+  return {
+    action: dryRun ? "dry-run" : "configured",
+    url,
+    localUrl,
+    httpsPort: hp,
+    localPort: lp,
+    command: ["tailscale", ...args].join(" "),
+    teardown: `tailscale serve --https=${hp} off`,
+  };
+}
+
+function readFlag(argv, name) {
+  const idx = argv.indexOf(name);
+  return idx >= 0 ? argv[idx + 1] : null;
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(`Usage: node tailscale-serve.js [options]
+
+Expose a local loopback port (mobile PWA or Pi.Durable agent HTTP/SSE bridge)
+to your tailnet via Tailscale Serve HTTPS, without modifying unrelated routes.
+
+Options:
+  --port <n>         Local 127.0.0.1 port to proxy (default: 7743)
+  --https-port <n>   Tailscale HTTPS port (default: same as --port)
+  --off              Remove the Serve route for --https-port
+  --dry-run          Check for conflicts and print command without applying
+`);
+    process.exit(0);
+  }
+  const localPort = Number(readFlag(argv, "--port") || 7743);
+  const httpsPort = Number(readFlag(argv, "--https-port") || localPort);
+  const off = argv.includes("--off");
+  const dryRun = argv.includes("--dry-run");
+  try {
+    const res = configureTailscaleServe({ localPort, httpsPort, off, dryRun });
+    console.log(JSON.stringify(res, null, 2));
+  } catch (e) {
+    console.error("Error:", e.message);
+    process.exit(1);
+  }
+}

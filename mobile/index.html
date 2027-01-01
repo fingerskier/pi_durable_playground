@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0b0f14" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <title>Pi.Durable Remote</title>
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <button class="agent-pill" id="agentPill" type="button">
+          <span class="dot idle" id="statusDot"></span>
+          <span class="agent-pill-text">
+            <strong id="agentTitle">No agent</strong>
+            <small id="agentSub">Tap Agents to connect</small>
+          </span>
+        </button>
+        <div class="topbar-actions">
+          <select
+            id="convSelect"
+            class="conv-select"
+            aria-label="Conversation"
+            disabled
+          ></select>
+          <button
+            id="moreBtn"
+            class="icon-btn"
+            type="button"
+            aria-label="Conversation actions"
+            disabled
+          >
+            ⋯
+          </button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast" hidden role="status"></div>
+
+      <main class="views">
+        <!-- CHAT VIEW -->
+        <section id="viewChat" class="view active" aria-label="Chat">
+          <div id="transcript" class="transcript"></div>
+          <form id="composer" class="composer" autocomplete="off">
+            <textarea
+              id="promptInput"
+              rows="1"
+              placeholder="Prompt agent…"
+              disabled
+            ></textarea>
+            <div class="composer-actions">
+              <button
+                id="abortBtn"
+                class="btn danger"
+                type="button"
+                hidden
+              >
+                Abort
+              </button>
+              <button
+                id="steerBtn"
+                class="btn secondary"
+                type="button"
+                hidden
+              >
+                Steer
+              </button>
+              <button id="sendBtn" class="btn primary" type="submit" disabled>
+                Send
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- TASKS VIEW -->
+        <section id="viewTasks" class="view" aria-label="Tasks" hidden>
+          <div class="panel-pad">
+            <div class="section-head">
+              <h2>Active Tasks</h2>
+              <button id="syncBtn" class="btn ghost small" type="button">
+                Refresh
+              </button>
+            </div>
+            <div id="tasksList" class="card-list"></div>
+          </div>
+        </section>
+
+        <!-- AGENTS VIEW -->
+        <section id="viewAgents" class="view" aria-label="Agents" hidden>
+          <div class="panel-pad">
+            <div class="section-head">
+              <h2>Agents</h2>
+              <span class="hint">Direct Tailscale / HTTP</span>
+            </div>
+            <div id="agentsList" class="card-list"></div>
+
+            <form id="addAgentForm" class="card form-card">
+              <h3>Add Agent Endpoint</h3>
+              <label>
+                <span>Label</span>
+                <input
+                  id="newAgentName"
+                  type="text"
+                  placeholder="my-agent"
+                  required
+                />
+              </label>
+              <label>
+                <span>Agent URL (Tailscale Serve or HTTP)</span>
+                <input
+                  id="newAgentUrl"
+                  type="url"
+                  placeholder="https://omarchy.tail1661e1.ts.net:7744"
+                  required
+                />
+              </label>
+              <label>
+                <span>Bearer Token (optional)</span>
+                <input
+                  id="newAgentToken"
+                  type="password"
+                  placeholder="Leave blank if tailnet-only"
+                  autocomplete="off"
+                />
+              </label>
+              <div class="form-row">
+                <button id="testAgentBtn" class="btn secondary" type="button">
+                  Test
+                </button>
+                <button class="btn primary" type="submit">Save & Connect</button>
+              </div>
+              <small id="addAgentFeedback" class="feedback"></small>
+            </form>
+          </div>
+        </section>
+      </main>
+
+      <nav class="tabbar" aria-label="Navigation">
+        <button class="tab active" data-tab="chat" type="button">
+          <span>Chat</span>
+        </button>
+        <button class="tab" data-tab="tasks" type="button">
+          <span>Tasks</span>
+          <span id="tasksBadge" class="badge" hidden>0</span>
+        </button>
+        <button class="tab" data-tab="agents" type="button">
+          <span>Agents</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- CONVERSATION ACTIONS SHEET -->
+    <dialog id="actionsSheet" class="sheet">
+      <div class="sheet-body">
+        <div class="section-head">
+          <h3>Conversation</h3>
+          <button id="closeSheetBtn" class="icon-btn" type="button">✕</button>
+        </div>
+        <label class="sheet-field">
+          <span>Model</span>
+          <select id="modelSelect"></select>
+        </label>
+        <div class="sheet-actions">
+          <button id="newConvBtn" class="btn secondary" type="button">
+            + New conversation
+          </button>
+          <button id="continueBtn" class="btn secondary" type="button">
+            Continue
+          </button>
+          <button id="compactBtn" class="btn secondary" type="button">
+            Compact context
+          </button>
+          <button id="resetBtn" class="btn danger" type="button">
+            Reset context
+          </button>
+        </div>
+      </div>
+    </dialog>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

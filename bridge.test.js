@@ -25,7 +25,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { obj } from "@earendil-works/pi-schema";
 import { FileCredentialStore } from "./auth-store.js";
-import { createController, serveSocket } from "./bridge.js";
+import { createController, serveHttp, serveSocket } from "./bridge.js";
 
 async function makeHarness(storage = new MemoryStorage(), readOnly = false) {
   const models = createModels();
@@ -327,3 +327,164 @@ test("observe.js inspects an existing SQLite database read-only and rejects writ
   const code = await new Promise((resolve) => child.once("close", resolve));
   assert.equal(code, 0);
 });
+
+async function openSse(url, headers = {}) {
+  const controller = new AbortController();
+  const res = await fetch(url, { headers, signal: controller.signal });
+  assert.equal(res.status, 200, `Expected 200 from ${url}, got ${res.status}`);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const events = [];
+  const waiters = [];
+
+  (async () => {
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) !== -1) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          for (const line of block.split("\n")) {
+            if (!line.startsWith("data: ")) continue;
+            const msg = JSON.parse(line.slice(6));
+            events.push(msg);
+            for (let i = waiters.length - 1; i >= 0; i--) {
+              if (waiters[i].pred(msg)) {
+                waiters.splice(i, 1)[0].resolve(msg);
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  })();
+
+  function waitFor(pred, timeoutMs = 5000) {
+    const existing = events.find(pred);
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Timed out waiting for SSE event")),
+        timeoutMs,
+      );
+      waiters.push({
+        pred,
+        resolve: (m) => {
+          clearTimeout(timer);
+          resolve(m);
+        },
+      });
+    });
+  }
+
+  return {
+    events,
+    waitFor,
+    close: () => controller.abort(),
+  };
+}
+
+test("serveHttp streams SSE events, dispatches commands, enforces token & loopback guard, and survives client detach", async (t) => {
+  const { harness, models, registry } = await makeHarness();
+  t.after(() => harness.close(ctx));
+
+  await assert.rejects(
+    () => serveHttp(harness, { port: 0, host: "0.0.0.0" }),
+    /non-loopback/i,
+  );
+
+  const token = "secret-mobile-token";
+  const srv = await serveHttp(harness, {
+    port: 0,
+    token,
+    models: () => models,
+    registry,
+    defaultAgent: { model: { provider: "faux", modelId: "faux-1" }, maxTurns: 6 },
+    staticDir: join(import.meta.dirname, "mobile"),
+    info: { agentName: "http-demo" },
+  });
+  t.after(() => srv.close());
+
+  const base = `http://127.0.0.1:${srv.address.port}`;
+
+  // Health probe without token reports authRequired without leaking info
+  const hUnauth = await fetch(`${base}/api/health`).then((r) => r.json());
+  assert.equal(hUnauth.ok, true);
+  assert.equal(hUnauth.authRequired, true);
+  assert.equal(hUnauth.info, undefined);
+
+  // Health probe with token returns info
+  const hAuth = await fetch(`${base}/api/health`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }).then((r) => r.json());
+  assert.equal(hAuth.info.agentName, "http-demo");
+
+  // Unauthorized SSE & command rejected
+  const badSse = await fetch(`${base}/api/events`);
+  assert.equal(badSse.status, 401);
+  const badCmd = await fetch(`${base}/api/command`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId: "x", op: "ping" }),
+  });
+  assert.equal(badCmd.status, 401);
+
+  // Static PWA file served safely; path traversal blocked
+  const htmlRes = await fetch(`${base}/`);
+  assert.equal(htmlRes.status, 200);
+  assert.match(await htmlRes.text(), /Pi\.Durable Remote/);
+  const traversalRes = await fetch(`${base}/../package.json`);
+  assert.equal(traversalRes.status, 404);
+
+  // Connect client 1 via SSE (?token=) and send a prompt
+  const c1 = await openSse(`${base}/api/events?token=${encodeURIComponent(token)}`);
+  t.after(() => c1.close());
+  const ready = await c1.waitFor((m) => m.ready === true && m.sessionId);
+
+  const sendRes = await fetch(`${base}/api/command`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      sessionId: ready.sessionId,
+      op: "send",
+      value: "hello from mobile",
+    }),
+  });
+  assert.equal(sendRes.status, 200);
+
+  const done = await c1.waitFor((m) => m.result?.status === "done");
+  assert.equal(done.result.status, "done");
+
+  // Detach client 1 and verify client 2 still sees the conversation
+  const detachRes = await fetch(`${base}/api/command`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ sessionId: ready.sessionId, op: "detach" }),
+  });
+  assert.equal(detachRes.status, 200);
+  c1.close();
+
+  const c2 = await openSse(`${base}/api/events`, {
+    Authorization: `Bearer ${token}`,
+  });
+  t.after(() => c2.close());
+  await c2.waitFor((m) => m.ready === true);
+  assert.ok(
+    c2.events.some(
+      (m) =>
+        m.view && JSON.stringify(m.view.entries).includes("Echo · hello from mobile"),
+    ),
+  );
+  c2.close();
+});
+

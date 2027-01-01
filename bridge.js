@@ -1,7 +1,17 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { createInterface } from "node:readline";
 import { createConnection, createServer } from "node:net";
-import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 
 const OWNERLESS = { ownership: { kind: "ownerless" } };
 const THINKING_LEVELS = new Set([
@@ -525,6 +535,335 @@ export async function serveSocket(harness, options = {}) {
         if (st.isSocket() && st.ino === createdIno) unlinkSync(socketPath);
       } catch {}
     }
+  }
+
+  return { server, address: server.address(), close };
+}
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+};
+
+function tokensMatch(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function readJsonBody(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks = [];
+    let total = 0;
+    let done = false;
+    req.on("data", (chunk) => {
+      if (done) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        done = true;
+        const err = new Error("Request body too large");
+        err.statusCode = 413;
+        rejectBody(err);
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (done) return;
+      done = true;
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) return resolveBody({});
+      try {
+        resolveBody(JSON.parse(raw));
+      } catch {
+        const err = new Error("Invalid JSON body");
+        err.statusCode = 400;
+        rejectBody(err);
+      }
+    });
+    req.on("error", (err) => {
+      if (done) return;
+      done = true;
+      rejectBody(err);
+    });
+  });
+}
+
+/**
+ * Serve multiple attach/detach Playground clients over HTTP + Server-Sent Events (SSE).
+ * Suitable for direct browser / mobile PWA connections (e.g. via Tailscale Serve).
+ * Disconnecting a client leaves the Harness running.
+ */
+export async function serveHttp(harness, options = {}) {
+  const {
+    port,
+    host = "127.0.0.1",
+    allowRemote = false,
+    token = null,
+    corsOrigin = "*",
+    staticDir = null,
+    heartbeatMs = 20000,
+    ...controllerOptions
+  } = options;
+  if (port === undefined || port === null) {
+    throw Error("serveHttp requires port");
+  }
+  if (!allowRemote && !LOOPBACK_HOSTS.has(host)) {
+    throw Error(
+      `Refusing to bind HTTP bridge on non-loopback host "${host}". Bind to 127.0.0.1 and expose via Tailscale Serve, or pass allowRemote: true.`,
+    );
+  }
+
+  const controller = createController(harness, controllerOptions);
+  const sessions = new Map();
+  const resolvedStaticDir = staticDir ? resolve(staticDir) : null;
+
+  function applyCors(req, res) {
+    const reqOrigin = req.headers.origin;
+    if (typeof corsOrigin === "function") {
+      const allowed = corsOrigin(reqOrigin);
+      if (allowed) res.setHeader("Access-Control-Allow-Origin", allowed);
+    } else if (Array.isArray(corsOrigin)) {
+      if (reqOrigin && corsOrigin.includes(reqOrigin)) {
+        res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+        res.setHeader("Vary", "Origin");
+      }
+    } else if (corsOrigin) {
+      res.setHeader("Access-Control-Allow-Origin", corsOrigin);
+    }
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization",
+    );
+    if (req.headers["access-control-request-private-network"] === "true") {
+      res.setHeader("Access-Control-Allow-Private-Network", "true");
+    }
+  }
+
+  function isAuthorized(req, url) {
+    if (!token) return true;
+    const auth = req.headers.authorization || "";
+    if (auth.startsWith("Bearer ") && tokensMatch(auth.slice(7).trim(), token)) {
+      return true;
+    }
+    const queryToken = url.searchParams.get("token");
+    if (queryToken && tokensMatch(queryToken, token)) return true;
+    return false;
+  }
+
+  function sendJson(res, status, data) {
+    const body = JSON.stringify(data);
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Length": Buffer.byteLength(body),
+    });
+    res.end(body);
+  }
+
+  const server = createHttpServer(async (req, res) => {
+    applyCors(req, res);
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+
+    if (req.method === "GET" && url.pathname === "/api/health") {
+      const authed = isAuthorized(req, url);
+      sendJson(res, 200, {
+        ok: true,
+        transport: "http",
+        authRequired: Boolean(token),
+        ...(authed
+          ? {
+              readOnly: Boolean(controllerOptions.readOnly),
+              info: controllerOptions.info || {},
+            }
+          : {}),
+      });
+      return;
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      if (!isAuthorized(req, url)) {
+        sendJson(res, 401, { error: "Unauthorized" });
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/events") {
+        const sessionId = randomUUID();
+        let closed = false;
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+
+        const sendEvent = (data) => {
+          if (!closed && !res.writableEnded && !res.destroyed) {
+            res.write(`data: ${JSON.stringify(data)}\n\n`);
+          }
+        };
+
+        const heartbeat =
+          heartbeatMs > 0
+            ? setInterval(() => {
+                if (!closed && !res.writableEnded && !res.destroyed) {
+                  res.write(": keepalive\n\n");
+                }
+              }, heartbeatMs)
+            : null;
+        heartbeat?.unref?.();
+
+        let clientPromise = null;
+        const cleanup = async () => {
+          if (closed) return;
+          closed = true;
+          if (heartbeat) clearInterval(heartbeat);
+          sessions.delete(sessionId);
+          try {
+            const c = await clientPromise;
+            await c?.detach();
+          } catch {}
+        };
+
+        const session = {
+          sessionId,
+          queue: Promise.resolve(),
+          res,
+          cleanup,
+          get clientPromise() {
+            return clientPromise;
+          },
+        };
+        sessions.set(sessionId, session);
+        req.once("close", cleanup);
+        res.once("close", cleanup);
+
+        sendEvent({ sessionId });
+        clientPromise = controller
+          .attachClient(sendEvent)
+          .then((c) => {
+            if (!closed) sendEvent({ ready: true, sessionId });
+            return c;
+          })
+          .catch((e) => {
+            sendEvent({ error: e.message });
+            res.end();
+            cleanup();
+            return null;
+          });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/command") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (e) {
+          sendJson(res, e.statusCode || 400, { error: e.message });
+          return;
+        }
+        const { sessionId, op, value } = body || {};
+        if (!sessionId || typeof sessionId !== "string") {
+          sendJson(res, 400, { error: "Missing sessionId" });
+          return;
+        }
+        if (!op || typeof op !== "string") {
+          sendJson(res, 400, { error: "Missing op" });
+          return;
+        }
+        const session = sessions.get(sessionId);
+        if (!session) {
+          sendJson(res, 404, { error: "Unknown or closed session" });
+          return;
+        }
+        if (op === "close" || op === "detach") {
+          session.res.end();
+          await session.cleanup();
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        try {
+          await (session.queue = session.queue
+            .catch(() => {})
+            .then(async () => {
+              const c = await session.clientPromise;
+              if (!c || !sessions.has(sessionId)) {
+                throw new Error("Session closed");
+              }
+              await c.command({ op, value });
+            }));
+          sendJson(res, 200, { ok: true });
+        } catch (e) {
+          sendJson(res, 400, { error: e.message });
+        }
+        return;
+      }
+
+      sendJson(res, 404, { error: "Not found" });
+      return;
+    }
+
+    if (resolvedStaticDir && (req.method === "GET" || req.method === "HEAD")) {
+      const rel = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
+      const filePath = resolve(resolvedStaticDir, rel);
+      if (
+        (filePath === resolvedStaticDir ||
+          filePath.startsWith(resolvedStaticDir + sep)) &&
+        existsSync(filePath)
+      ) {
+        try {
+          const st = statSync(filePath);
+          if (st.isFile()) {
+            const ext = extname(filePath).toLowerCase();
+            const mime = MIME_TYPES[ext] || "application/octet-stream";
+            const data = readFileSync(filePath);
+            res.writeHead(200, {
+              "Content-Type": mime,
+              "Content-Length": data.length,
+              "Cache-Control": ext === ".html" || ext === ".js" ? "no-cache" : "public, max-age=3600",
+            });
+            if (req.method === "HEAD") res.end();
+            else res.end(data);
+            return;
+          }
+        } catch {}
+      }
+    }
+
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+  });
+
+  await new Promise((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(port, host, resolveListen);
+  });
+
+  async function close() {
+    const active = [...sessions.values()];
+    for (const s of active) {
+      s.res.end();
+      await s.cleanup();
+    }
+    server.closeAllConnections?.();
+    await new Promise((resolveClose) => server.close(resolveClose));
   }
 
   return { server, address: server.address(), close };
